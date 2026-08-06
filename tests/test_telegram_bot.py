@@ -514,7 +514,8 @@ class _FakeApi:
         return []
 
 
-async def test_bot_start_registers_chat():
+async def test_bot_start_registers_chat(override_settings):
+    override_settings(telegram_allowed_chats=["999"])
     tg, api, reg = _FakeTelegram(), _FakeApi(), tb.ChatRegistry()
     bot = tb.Bot(tg, api, reg)
     await bot.handle_message(999, "/start")
@@ -522,7 +523,8 @@ async def test_bot_start_registers_chat():
     assert tg.sent and tg.sent[-1][0] == 999
 
 
-async def test_bot_stop_removes_chat():
+async def test_bot_stop_removes_chat(override_settings):
+    override_settings(telegram_allowed_chats=["999"])
     tg, api, reg = _FakeTelegram(), _FakeApi(), tb.ChatRegistry()
     await reg.add(999)
     bot = tb.Bot(tg, api, reg)
@@ -530,7 +532,8 @@ async def test_bot_stop_removes_chat():
     assert "999" not in set(await reg.all())
 
 
-async def test_bot_hisse_sends_card():
+async def test_bot_hisse_sends_card(override_settings):
+    override_settings(telegram_allowed_chats=["1"])
     tg = _FakeTelegram()
     api = _FakeApi(quote=_QUOTE_UP, intraday=[{"p": 330.0}, {"p": 334.0}])
     bot = tb.Bot(tg, api, tb.ChatRegistry())
@@ -539,7 +542,8 @@ async def test_bot_hisse_sends_card():
     assert "THYAO" in tg.sent[-1][1]
 
 
-async def test_bot_hisse_not_found():
+async def test_bot_hisse_not_found(override_settings):
+    override_settings(telegram_allowed_chats=["1"])
     tg = _FakeTelegram()
     api = _FakeApi(quote=None)
     bot = tb.Bot(tg, api, tb.ChatRegistry())
@@ -548,7 +552,8 @@ async def test_bot_hisse_not_found():
     assert "bulunamadi" in tg.sent[-1][1].lower()
 
 
-async def test_bot_unknown_command_guidance():
+async def test_bot_unknown_command_guidance(override_settings):
+    override_settings(telegram_allowed_chats=["1"])
     tg = _FakeTelegram()
     bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())
     await bot.handle_message(1, "merhaba dunya")
@@ -562,6 +567,61 @@ async def test_bot_allowed_chats_blocks_stranger(override_settings):
     bot = tb.Bot(tg, _FakeApi(), reg)
     await bot.handle_message(222, "/start")  # izinli degil
     assert "222" not in set(await reg.all())
+    assert tg.sent == []  # MEDIUM-2: sessiz dusurulur, ret mesaji YOK
+
+
+# --------------------------------------------------------------------------- #
+# MEDIUM-2: allowlist fail-closed (bos = kimse yetkili degil, sessiz drop)
+# --------------------------------------------------------------------------- #
+
+
+async def test_empty_allowlist_denies_everyone_silently(override_settings):
+    # Muhur kontrolu: _is_allowed'daki "if not allowed: return False" satiri
+    # sokulup eski "not allowed or ..." (fail-open) davranisina donulurse bu
+    # test KIRMIZIYA doner (chat 999 yetkisiz sayilmaz, /start kayit olur).
+    override_settings(telegram_allowed_chats=[])
+    tg, reg = _FakeTelegram(), tb.ChatRegistry()
+    bot = tb.Bot(tg, _FakeApi(), reg)
+    await bot.handle_message(999, "/start")
+    assert "999" not in set(await reg.all())
+    assert tg.sent == []
+
+
+async def test_empty_allowlist_denies_every_command_type(override_settings):
+    override_settings(telegram_allowed_chats=[])
+    q = {"symbol": "THYAO", "price": 10.0, "change": 0.1, "change_percent": 1.0}
+    for text in ("/start", "/stop", "/durum", "/hisse THYAO", "THYAO", "merhaba"):
+        tg = _FakeTelegram()
+        bot = tb.Bot(tg, _FakeApi(quote=q), tb.ChatRegistry())
+        await bot.handle_message(999, text)
+        assert tg.sent == [], f"komut={text!r} sessiz olmali ama yanit gonderildi"
+
+
+async def test_populated_allowlist_only_listed_chats_pass(override_settings):
+    override_settings(telegram_allowed_chats=["111", "-222"])
+    tg_ok, tg_bad = _FakeTelegram(), _FakeTelegram()
+    bot_ok = tb.Bot(tg_ok, _FakeApi(), tb.ChatRegistry())
+    bot_bad = tb.Bot(tg_bad, _FakeApi(), tb.ChatRegistry())
+
+    await bot_ok.handle_message(111, "/durum")
+    assert tg_ok.sent  # listede -> yanit gelir
+
+    await bot_ok.handle_message(-222, "/durum")
+    assert len(tg_ok.sent) == 2  # negatif (grup) chat id de listede -> yanit gelir
+
+    await bot_bad.handle_message(333, "/durum")
+    assert tg_bad.sent == []  # listede degil -> sessiz
+
+
+async def test_unauthorized_chat_gets_no_rejection_message(override_settings):
+    # Eski davranis "⛔ Bu bot yalnizca izinli kullanicilar icindir." basardi --
+    # bu artik hicbir chat'e (ne izinli ne izinsiz metne) gonderilmemeli.
+    override_settings(telegram_allowed_chats=["111"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())
+    await bot.handle_message(222, "/durum")
+    assert tg.sent == []
+    assert not any("izinli" in text.lower() for _, text in tg.sent)
 
 
 # --------------------------------------------------------------------------- #
@@ -587,14 +647,14 @@ def test_format_quote_card_change_none_omits_change():
 
 
 async def test_all_commands_require_allowed_chat(override_settings):
-    # Guvenlik: izinsiz chat HICBIR komuttan yanit alamaz (yalniz ret mesaji).
+    # Guvenlik: izinsiz chat HICBIR komuttan yanit alamaz -- sessiz dusurulur,
+    # ret mesaji dahi gitmez (MEDIUM-2 fix).
     override_settings(telegram_allowed_chats=["-5130097143"])
     q = {"symbol": "THYAO", "price": 10.0, "change": 0.1, "change_percent": 1.0}
     tg, api, reg = _FakeTelegram(), _FakeApi(quote=q), tb.ChatRegistry()
     bot = tb.Bot(tg, api, reg)
     await bot.handle_message(999, "/hisse THYAO")  # izinsiz
-    assert len(tg.sent) == 1 and "izinli" in tg.sent[0][1].lower()
-    assert all("THYAO" not in t for _, t in tg.sent)  # veri karti gitmedi
+    assert tg.sent == []  # hicbir yanit yok (ret mesaji da yok)
 
     # izinli grup calisir
     tg2 = _FakeTelegram()

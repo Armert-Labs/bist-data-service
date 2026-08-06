@@ -924,7 +924,7 @@ bir istemcisidir (ham `httpx`; `python-telegram-bot` kullanmaz). Varsayılan
    TELEGRAM_BOT_TOKEN=123456:AA...        # ASLA repoya commit etmeyin
    TELEGRAM_API_URL=http://api:8000       # compose ağı içinde
    # TELEGRAM_API_KEY=...                 # BIST API auth açıksa X-API-Key
-   # TELEGRAM_ALLOWED_CHATS=123,456       # boş = herkes /start edebilir
+   TELEGRAM_ALLOWED_CHATS=123,456          # ZORUNLU: boş = kimse yetkili değil (fail-closed)
    ```
 3. `docker compose up -d bot`
 4. Telegram'da bota **`/start`** gönderin (chat kaydı; kayıtlı chat'ler Redis'te tutulur).
@@ -949,7 +949,9 @@ görsel öğelerle tasarlanmıştır (Armert × Bisteyes).
 ### Güvenlik
 
 - Token yalnızca `.env`'den okunur; koda gömülmez, log'a sızmaz.
-- `TELEGRAM_ALLOWED_CHATS` ile `/start`'ı belirli chat'lerle sınırlayabilirsiniz.
+- `TELEGRAM_ALLOWED_CHATS` **zorunludur** (fail-closed): boş bırakılırsa hiçbir chat
+  yetkili sayılmaz, hiçbir komuta (dahil `/start`) yanıt verilmez — sessizce (ret
+  mesajı yok). Canlıya almadan önce bu listeyi doldurun.
 - Bot ağ hatasında çökmez (üstel backoff); bir chat'e teslimat hatası diğerlerini etkilemez.
 
 ## 🧪 Geliştirme

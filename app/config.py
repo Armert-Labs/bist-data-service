@@ -508,7 +508,9 @@ class Settings:
     telegram_poll_timeout: int = field(
         default_factory=lambda: _get_int("TELEGRAM_POLL_TIMEOUT", 30)
     )
-    # Bos ise herkes /start edebilir; dolu ise yalniz bu chat id'ler.
+    # MEDIUM-2 fix: FAIL-CLOSED -- bos ise KIMSE yetkili degil (Bot._is_allowed,
+    # app/telegram_bot.py). Dolu ise yalniz bu chat id'ler tum komutlara (dahil
+    # /start) yanit alir; digerleri sessizce dusurulur.
     telegram_allowed_chats: list[str] = field(
         default_factory=lambda: _get_list("TELEGRAM_ALLOWED_CHATS", [])
     )

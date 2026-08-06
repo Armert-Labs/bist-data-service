@@ -559,16 +559,26 @@ class Bot:
         self._prev_open: bool | None = None
 
     def _is_allowed(self, chat_id: int | str) -> bool:
+        """FAIL-CLOSED (MEDIUM-2 guvenlik fix): allowlist BOS ise KIMSE yetkili
+        degil. Eskiden bos allowlist "herkes" anlamina geliyordu -- /start diyen
+        HERKES ChatRegistry'ye eklenip acilis/kapanis yayinlarini aliyordu."""
         allowed = settings.telegram_allowed_chats
-        return not allowed or str(chat_id) in allowed
+        if not allowed:
+            return False
+        return str(chat_id) in allowed
 
     async def handle_message(self, chat_id: int, text: str) -> None:
         cmd, arg = parse_command(text)
 
         # Guvenlik: TUM komutlar yalniz izinli chat'lerden (admin grubu/kisi) islenir.
-        # Bos allowlist = herkes. Yoksa rastgele biri /hisse ile veri cekemez.
+        # FAIL-CLOSED: bos/tanimsiz allowlist = kimse yetkili degil (_is_allowed).
+        # Izinsiz istek SESSIZCE dusurulur -- ret mesaji YOK. Aksi halde bos
+        # allowlist'te (ki fail-closed'a gecisin ilk anindaki durum budur) HER
+        # mesaja ret-metni giderdi (ret-spam'i, kanal kullanilamaz hale gelirdi).
+        # Deploy sirasi bu yuzden KILITLI: once .env'de TELEGRAM_ALLOWED_CHATS
+        # doldurulur, SONRA bu kod deploy edilir.
         if not self._is_allowed(chat_id):
-            await self._tg.send_message(chat_id, "⛔ Bu bot yalnizca izinli kullanicilar icindir.")
+            logger.warning("Izinsiz chat'ten komut (sessizce dusuruldu): %s", chat_id)
             return
 
         if cmd == "/start":
