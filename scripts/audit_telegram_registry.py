@@ -23,17 +23,13 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-
-def mask_chat_id(chat_id: str) -> str:
-    """Chat id'yi raporlanabilir hale getirir: isaret korunur, son 4 hane
-    disindaki tum haneler '*' ile degistirilir. Gruplar negatif id tasir
-    (orn. '-5130097143' -> '-*******7143'); 4 haneden kisa id'ler tamami
-    maskelenir (orn. '42' -> '**42')."""
-    sign = "-" if chat_id.startswith("-") else ""
-    digits = chat_id[1:] if sign else chat_id
-    if len(digits) <= 4:
-        return f"{sign}{'*' * max(0, 4 - len(digits))}{digits}"
-    return f"{sign}{'*' * (len(digits) - 4)}{digits[-4:]}"
+# Modul seviyesinde (review F-4): `mask_chat_id` artik TEK KAYNAK olarak
+# app/telegram_bot.py'de tanimli (runtime WARN log'uyla AYNI algoritma) --
+# burada yeniden TANIMLANMAZ, yalniz import edilir. `ChatRegistry`/`settings`
+# ise bilerek `_main()` icinde GEC import edilir (bu script'in tek amaci CLI
+# calistirmak; modul-seviyesinde app.config'i tetiklemek testte gereksiz
+# yan etki yaratir).
+from app.telegram_bot import mask_chat_id
 
 
 async def _main() -> int:

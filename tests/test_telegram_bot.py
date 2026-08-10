@@ -784,20 +784,262 @@ async def test_bot_mention_check_fail_open_without_username(override_settings):
     assert tg.sent
 
 
-def test_warn_if_mention_guard_disabled_logs_when_username_empty(override_settings, caplog):
-    # Sessiz fail-open'in GORUNURLUGU: username bossa acilista WARNING basilmali,
-    # aksi halde TELEGRAM_BOT_USERNAME unutulmasi hic fark edilmez.
-    override_settings(telegram_bot_username="")
+def test_warn_if_mention_guard_disabled_logs_when_username_empty(caplog):
+    # Sessiz fail-open'in GORUNURLUGU: kesfedilen username bossa acilista
+    # WARNING basilmali, aksi halde kesif basarisizligi hic fark edilmez.
     with caplog.at_level("WARNING", logger="bist-telegram-bot"):
-        tb._warn_if_mention_guard_disabled()
+        tb._warn_if_mention_guard_disabled("")
     assert any("TELEGRAM_BOT_USERNAME" in r.message for r in caplog.records)
 
 
-def test_warn_if_mention_guard_disabled_silent_when_username_set(override_settings, caplog):
-    override_settings(telegram_bot_username="BistCanliBot")
+def test_warn_if_mention_guard_disabled_silent_when_username_set(caplog):
     with caplog.at_level("WARNING", logger="bist-telegram-bot"):
-        tb._warn_if_mention_guard_disabled()
+        tb._warn_if_mention_guard_disabled("BistCanliBot")
     assert not any("TELEGRAM_BOT_USERNAME" in r.message for r in caplog.records)
+
+
+# --------------------------------------------------------------------------- #
+# Review F-1: uc kademeli kullanici-adi kesfi (config -> getMe -> bos)
+# --------------------------------------------------------------------------- #
+
+
+async def test_resolve_username_prefers_config_without_network_call(override_settings):
+    override_settings(telegram_bot_username="ConfigBot")
+    calls = {"n": 0}
+
+    class FakeTg:
+        async def get_me(self):
+            calls["n"] += 1
+            return "ShouldNotBeUsed"
+
+    username = await tb._resolve_username(FakeTg())
+    assert username == "ConfigBot"
+    assert calls["n"] == 0  # config doluyken getMe cagrilmaz
+
+
+async def test_resolve_username_falls_back_to_get_me_when_config_empty(override_settings):
+    override_settings(telegram_bot_username="")
+
+    class FakeTg:
+        async def get_me(self):
+            return "DiscoveredBot"
+
+    assert await tb._resolve_username(FakeTg()) == "DiscoveredBot"
+
+
+async def test_resolve_username_empty_when_config_and_get_me_both_fail(override_settings):
+    override_settings(telegram_bot_username="")
+
+    class FakeTg:
+        async def get_me(self):
+            return None
+
+    assert await tb._resolve_username(FakeTg()) == ""
+
+
+@respx.mock
+async def test_get_me_returns_username():
+    respx.post("https://api.telegram.org/botTESTTOKEN/getMe").mock(
+        return_value=httpx.Response(
+            200, json={"ok": True, "result": {"id": 1, "username": "BistCanliBot"}}
+        )
+    )
+    client = tb.TelegramClient("TESTTOKEN")
+    username = await client.get_me()
+    await client.aclose()
+    assert username == "BistCanliBot"
+
+
+@respx.mock
+async def test_get_me_returns_none_on_http_error():
+    respx.post("https://api.telegram.org/botTESTTOKEN/getMe").mock(return_value=httpx.Response(500))
+    client = tb.TelegramClient("TESTTOKEN")
+    username = await client.get_me()
+    await client.aclose()
+    assert username is None
+
+
+@respx.mock
+async def test_get_me_returns_none_when_ok_false():
+    respx.post("https://api.telegram.org/botTESTTOKEN/getMe").mock(
+        return_value=httpx.Response(200, json={"ok": False})
+    )
+    client = tb.TelegramClient("TESTTOKEN")
+    assert await client.get_me() is None
+    await client.aclose()
+
+
+@respx.mock
+async def test_get_me_returns_none_on_network_error():
+    respx.post("https://api.telegram.org/botTESTTOKEN/getMe").mock(
+        side_effect=httpx.ConnectError("bum")
+    )
+    client = tb.TelegramClient("TESTTOKEN")
+    assert await client.get_me() is None
+    await client.aclose()
+
+
+# --------------------------------------------------------------------------- #
+# Review F-2: bos allowlist icin acilis uyarisi (plan WP-5.1)
+# --------------------------------------------------------------------------- #
+
+
+def test_warn_if_allowlist_empty_logs(override_settings, caplog):
+    override_settings(telegram_allowed_chats=[])
+    with caplog.at_level("WARNING", logger="bist-telegram-bot"):
+        tb._warn_if_allowlist_empty()
+    assert any("TELEGRAM_ALLOWED_CHATS" in r.message for r in caplog.records)
+
+
+def test_warn_if_allowlist_empty_silent_when_populated(override_settings, caplog):
+    override_settings(telegram_allowed_chats=["111"])
+    with caplog.at_level("WARNING", logger="bist-telegram-bot"):
+        tb._warn_if_allowlist_empty()
+    assert not any("TELEGRAM_ALLOWED_CHATS" in r.message for r in caplog.records)
+
+
+# --------------------------------------------------------------------------- #
+# Review F-3: _broadcast allowlist filtresinden gecmeli
+# --------------------------------------------------------------------------- #
+
+
+async def test_broadcast_skips_chats_not_on_allowlist(override_settings):
+    # MUHUR: _broadcast icindeki "if not self._is_allowed(chat_id): continue"
+    # satiri gecici sokulunce bu test KIRMIZIYA doner (asagida kanitli).
+    override_settings(telegram_allowed_chats=["111"])
+    tg = _FakeTelegram()
+    reg = tb.ChatRegistry()
+    await reg.add(111)  # izinli
+    await reg.add(222)  # kayitli ama artik izinli DEGIL (eski/manuel kayit)
+    bot = tb.Bot(tg, _FakeApi(), reg)
+    await bot._broadcast("test mesaji")
+    sent_ids = {cid for cid, _ in tg.sent}
+    assert sent_ids == {"111"}
+
+
+# --------------------------------------------------------------------------- #
+# Review F-4: izinsiz-chat WARN log'u chat_id'yi maskeli basmali
+# --------------------------------------------------------------------------- #
+
+
+def test_mask_chat_id_matches_audit_script_algorithm():
+    assert tb.mask_chat_id("123456789") == "*****6789"
+    assert tb.mask_chat_id("-5130097143") == "-******7143"
+    assert "999888777" not in tb.mask_chat_id(999888777)  # int girdi de kabul edilir
+
+
+async def test_unauthorized_command_logs_masked_chat_id(override_settings, caplog):
+    override_settings(telegram_allowed_chats=["111"])
+    bot = tb.Bot(_FakeTelegram(), _FakeApi(), tb.ChatRegistry())
+    with caplog.at_level("WARNING", logger="bist-telegram-bot"):
+        await bot.handle_message(999888777, "/feed")
+    assert "999888777" not in caplog.text
+    assert "8777" in caplog.text
+
+
+# --------------------------------------------------------------------------- #
+# Review F-5: /yardim katalogda (COMMANDS) YOK ama hala cevaplaniyor (KNOWN_COMMANDS)
+# --------------------------------------------------------------------------- #
+
+
+def test_yardim_excluded_from_catalog_but_still_known():
+    catalog_commands = {c for c, _ in tb.COMMANDS}
+    assert "/yardim" not in catalog_commands
+    assert "/yardim" in tb.KNOWN_COMMANDS
+
+
+async def test_bot_still_answers_yardim_after_catalog_removal(override_settings):
+    override_settings(telegram_allowed_chats=["1"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())
+    await bot.handle_message(1, "/yardim")
+    assert tg.sent
+
+
+# --------------------------------------------------------------------------- #
+# Review F-6: grupta bulunamayan-sembol karti sessiz, DM'de degismez
+# --------------------------------------------------------------------------- #
+
+
+async def test_group_chat_symbol_not_found_is_silent(override_settings):
+    # MUHUR: _send_quote_card icindeki "if chat_id < 0: return" satiri gecici
+    # sokulunce bu test KIRMIZIYA doner (asagida kanitli).
+    override_settings(telegram_allowed_chats=["-100"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(quote=None), tb.ChatRegistry())
+    await bot.handle_message(-100, "tamam")
+    assert tg.sent == []
+
+
+async def test_group_chat_symbol_found_still_sends_card(override_settings):
+    override_settings(telegram_allowed_chats=["-100"])
+    q = {"symbol": "THYAO", "price": 10.0, "change": 0.1, "change_percent": 1.0}
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(quote=q), tb.ChatRegistry())
+    await bot.handle_message(-100, "THYAO")
+    assert tg.sent
+    assert "THYAO" in tg.sent[-1][1]
+
+
+async def test_dm_symbol_not_found_still_sends_card(override_settings):
+    # REGRESYON: F-6 yalniz GRUPTA (chat_id<0) uygulanir, DM davranisi degismez.
+    override_settings(telegram_allowed_chats=["100"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(quote=None), tb.ChatRegistry())
+    await bot.handle_message(100, "tamam")
+    assert tg.sent
+    assert "bulunamadi" in tg.sent[-1][1].lower()
+
+
+# --------------------------------------------------------------------------- #
+# Review F-8: paylasimli komutlar (/start, /help) grupta hedef ister
+# --------------------------------------------------------------------------- #
+
+
+async def test_group_bare_start_is_silent(override_settings):
+    # MUHUR: "if mention is None and cmd in SHARED_COMMANDS and chat_id < 0:
+    # return" satiri gecici sokulunce bu test KIRMIZIYA doner (asagida kanitli).
+    override_settings(telegram_allowed_chats=["-100"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry(), username="armert_bist_canli_bot")
+    await bot.handle_message(-100, "/start")
+    assert tg.sent == []
+
+
+async def test_group_start_mentioning_self_answers(override_settings):
+    override_settings(telegram_allowed_chats=["-100"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry(), username="armert_bist_canli_bot")
+    await bot.handle_message(-100, "/start@armert_bist_canli_bot")
+    assert tg.sent
+
+
+async def test_group_start_mentioning_other_bot_is_silent(override_settings):
+    # Mevcut mention-guard (F-8'den BAGIMSIZ, onceki davranis): hedef baska
+    # bot -> sessiz.
+    override_settings(telegram_allowed_chats=["-100"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry(), username="armert_bist_canli_bot")
+    await bot.handle_message(-100, "/start@Bisteyes_server_bot")
+    assert tg.sent == []
+
+
+async def test_dm_bare_start_answers(override_settings):
+    # REGRESYON: DM'de belirsizlik yok, F-8 etkilemez.
+    override_settings(telegram_allowed_chats=["100"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry(), username="armert_bist_canli_bot")
+    await bot.handle_message(100, "/start")
+    assert tg.sent
+
+
+async def test_group_bare_feed_still_answers(override_settings):
+    # EN KOLAY KIRILAN: paylasimli-olmayan komut (/feed) grupta etkilenmemeli.
+    override_settings(telegram_allowed_chats=["-100"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry(), username="armert_bist_canli_bot")
+    await bot.handle_message(-100, "/feed")
+    assert tg.sent
 
 
 async def test_bot_allowed_chats_blocks_stranger(override_settings):
