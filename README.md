@@ -665,8 +665,9 @@ import httpx
 
 BASE, HEADERS = "http://localhost:8000", {"X-API-Key": "<anahtar>"}
 
-with httpx.stream("GET", f"{BASE}/stream?symbols=THYAO,GARAN",
-                  headers=HEADERS, timeout=None) as resp:
+with httpx.stream(
+    "GET", f"{BASE}/stream?symbols=THYAO,GARAN", headers=HEADERS, timeout=None
+) as resp:
     resp.raise_for_status()
     event = None
     for line in resp.iter_lines():
@@ -763,6 +764,7 @@ from fastapi import FastAPI, Request
 
 app = FastAPI()
 
+
 @app.post("/webhook")
 async def receive(req: Request):
     e = await req.json()
@@ -800,8 +802,9 @@ q = r.json()
 print(q["symbol"], q["price"], q["change_percent"])
 
 # Toplu çekim
-allq = requests.get(f"{BASE}/all?sort=change_percent&order=desc",
-                    headers=HEADERS, timeout=15).json()
+allq = requests.get(
+    f"{BASE}/all?sort=change_percent&order=desc", headers=HEADERS, timeout=15
+).json()
 print(allq["count"], "hisse,", "bayat" if allq["is_stale"] else "taze")
 ```
 

@@ -42,7 +42,7 @@ dev = [
     "pytest-cov>=5.0",
     "respx>=0.21",
     "fakeredis>=2.20",
-    "ruff>=0.6",
+    "ruff==0.16.2",
     "mypy>=1.11",
     "pre-commit>=3.8",
 ]
