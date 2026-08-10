@@ -744,7 +744,21 @@ class Bot:
 # --------------------------------------------------------------------------- #
 # Giris noktasi
 # --------------------------------------------------------------------------- #
+def _warn_if_mention_guard_disabled() -> None:
+    """Acilista BIR KEZ cagrilir: `TELEGRAM_BOT_USERNAME` bossa mention-guard
+    (@BaskaBot hedef kontrolu, handle_message) sessizce fail-open'a duser --
+    bu, env degiskeni unutulursa korumanin HIC VAR OLMAMIS gibi davranmasina
+    yol acar ve fark edilmez. Operator gorsun diye acik bir WARNING basar."""
+    if not settings.telegram_bot_username:
+        logger.warning(
+            "TELEGRAM_BOT_USERNAME tanimli degil -- mention-guard "
+            '("/komut@BaskaBot" hedef kontrolu) devre disi (fail-open). '
+            "Baska bota yazilan komutlar bu bota da cevap verebilir."
+        )
+
+
 async def _run() -> None:
+    _warn_if_mention_guard_disabled()
     redis = None
     if settings.redis_enabled:
         try:

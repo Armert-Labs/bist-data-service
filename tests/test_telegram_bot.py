@@ -644,6 +644,22 @@ async def test_bot_mention_check_fail_open_without_username(override_settings):
     assert tg.sent
 
 
+def test_warn_if_mention_guard_disabled_logs_when_username_empty(override_settings, caplog):
+    # Sessiz fail-open'in GORUNURLUGU: username bossa acilista WARNING basilmali,
+    # aksi halde TELEGRAM_BOT_USERNAME unutulmasi hic fark edilmez.
+    override_settings(telegram_bot_username="")
+    with caplog.at_level("WARNING", logger="bist-telegram-bot"):
+        tb._warn_if_mention_guard_disabled()
+    assert any("TELEGRAM_BOT_USERNAME" in r.message for r in caplog.records)
+
+
+def test_warn_if_mention_guard_disabled_silent_when_username_set(override_settings, caplog):
+    override_settings(telegram_bot_username="BistCanliBot")
+    with caplog.at_level("WARNING", logger="bist-telegram-bot"):
+        tb._warn_if_mention_guard_disabled()
+    assert not any("TELEGRAM_BOT_USERNAME" in r.message for r in caplog.records)
+
+
 async def test_bot_allowed_chats_blocks_stranger(override_settings):
     override_settings(telegram_allowed_chats=["111"])
     tg, reg = _FakeTelegram(), tb.ChatRegistry()
