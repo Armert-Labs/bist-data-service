@@ -665,8 +665,9 @@ import httpx
 
 BASE, HEADERS = "http://localhost:8000", {"X-API-Key": "<anahtar>"}
 
-with httpx.stream("GET", f"{BASE}/stream?symbols=THYAO,GARAN",
-                  headers=HEADERS, timeout=None) as resp:
+with httpx.stream(
+    "GET", f"{BASE}/stream?symbols=THYAO,GARAN", headers=HEADERS, timeout=None
+) as resp:
     resp.raise_for_status()
     event = None
     for line in resp.iter_lines():
@@ -763,6 +764,7 @@ from fastapi import FastAPI, Request
 
 app = FastAPI()
 
+
 @app.post("/webhook")
 async def receive(req: Request):
     e = await req.json()
@@ -800,8 +802,9 @@ q = r.json()
 print(q["symbol"], q["price"], q["change_percent"])
 
 # Toplu çekim
-allq = requests.get(f"{BASE}/all?sort=change_percent&order=desc",
-                    headers=HEADERS, timeout=15).json()
+allq = requests.get(
+    f"{BASE}/all?sort=change_percent&order=desc", headers=HEADERS, timeout=15
+).json()
 print(allq["count"], "hisse,", "bayat" if allq["is_stale"] else "taze")
 ```
 
@@ -924,7 +927,8 @@ bir istemcisidir (ham `httpx`; `python-telegram-bot` kullanmaz). Varsayılan
    TELEGRAM_BOT_TOKEN=123456:AA...        # ASLA repoya commit etmeyin
    TELEGRAM_API_URL=http://api:8000       # compose ağı içinde
    # TELEGRAM_API_KEY=...                 # BIST API auth açıksa X-API-Key
-   # TELEGRAM_ALLOWED_CHATS=123,456       # boş = herkes /start edebilir
+   TELEGRAM_ALLOWED_CHATS=123,456          # ZORUNLU: boş = kimse yetkili değil (fail-closed)
+   # TELEGRAM_BOT_USERNAME=BistCanliBot    # opsiyonel: @BaskaBot hedefli komutları susturmak için
    ```
 3. `docker compose up -d bot`
 4. Telegram'da bota **`/start`** gönderin (chat kaydı; kayıtlı chat'ler Redis'te tutulur).
@@ -935,9 +939,13 @@ bir istemcisidir (ham `httpx`; `python-telegram-bot` kullanmaz). Varsayılan
 |---|---|
 | `/start` | Chat'i kaydeder + şık karşılama |
 | `THYAO` · `/hisse THYAO` | Anlık hisse kartı (fiyat, değişim, gün içi) |
-| `/durum` | Piyasa durumu, izlenen sayı, tazelik, kaynak sağlığı |
+| `/feed` | Piyasa durumu, izlenen sayı, tazelik, kaynak sağlığı |
 | `/yardim` | Komut listesi |
 | `/stop` | Bildirimleri kapatır (kaydı siler) |
+
+Kendisine ait olmayan bir slash-komut (örn. `/pozisyonlar` — CORE botunun komutu) bu
+bota gelirse **sessiz kalır**; yanıtı yalnız o komutun sahibi bot üretir. Düz metin
+(slash'sız — sembol sorgusu) davranışı bundan etkilenmez.
 
 ### Otomatik bildirimler
 
@@ -949,7 +957,9 @@ görsel öğelerle tasarlanmıştır (Armert × Bisteyes).
 ### Güvenlik
 
 - Token yalnızca `.env`'den okunur; koda gömülmez, log'a sızmaz.
-- `TELEGRAM_ALLOWED_CHATS` ile `/start`'ı belirli chat'lerle sınırlayabilirsiniz.
+- `TELEGRAM_ALLOWED_CHATS` **zorunludur** (fail-closed): boş bırakılırsa hiçbir chat
+  yetkili sayılmaz, hiçbir komuta (dahil `/start`) yanıt verilmez — sessizce (ret
+  mesajı yok). Canlıya almadan önce bu listeyi doldurun.
 - Bot ağ hatasında çökmez (üstel backoff); bir chat'e teslimat hatası diğerlerini etkilemez.
 
 ## 🧪 Geliştirme

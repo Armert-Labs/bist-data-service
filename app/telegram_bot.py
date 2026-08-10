@@ -20,6 +20,8 @@ import asyncio
 import contextlib
 import logging
 import re
+import time
+import traceback
 from datetime import datetime
 from typing import Any
 
@@ -281,7 +283,8 @@ def format_market_close(
 
 
 def format_status(ready: dict, now: datetime | None = None) -> str:
-    """/durum karti: piyasa, izlenen adet, veri tazeligi, aktif kaynak SAYISI.
+    """/feed karti (eski adi /durum, birlesme tasarimi K-1): piyasa, izlenen
+    adet, veri tazeligi, aktif kaynak SAYISI.
 
     Kaynak ADLARI hicbir yerde gecmez; yalnizca saglikli/toplam sayisi verilir.
     """
@@ -323,7 +326,7 @@ def format_welcome(watch_count: int, now: datetime | None = None) -> str:
         _DIV,
         "<b>Komutlar</b>",
         "├ Sembol yazın (<code>THYAO</code>) → anlık kart",
-        "├ /durum → sistem durumu",
+        "├ /feed → fiyat akışı durumu",
         "├ /yardim → yardım",
         "└ /stop → bildirimleri kapat",
         _DIV,
@@ -341,7 +344,7 @@ def format_help(now: datetime | None = None) -> str:
         "<b>Komutlar</b>",
         "├ <code>THYAO</code> → anlık hisse kartı",
         "├ <code>/hisse THYAO</code> → anlık kart",
-        "├ /durum → sistem durumu",
+        "├ /feed → fiyat akışı durumu",
         "├ /start → bildirimleri aç",
         "└ /stop → bildirimleri kapat",
         _DIV,
@@ -355,6 +358,49 @@ def format_help(now: datetime | None = None) -> str:
 # Komut ayristirma (saf)
 # --------------------------------------------------------------------------- #
 _SYMBOL_RE = re.compile(r"[A-Za-z0-9]{2,6}$")
+
+# Bot'un KENDI komut listesi — TEK KAYNAK (birlesme tasarimi §4/§5.2: katalog
+# YONLENDIRMEZ, CORE'daki command_registry'den OKUNMAZ). Ileride acilista
+# CORE'a bildirilecek komut-kayit cagrisi (WP-3.2, bu degisikligin KAPSAMI
+# DISINDA) bu listeden uretilecek -- yapisi simdiden buna hazir.
+BOT_ID = "bist-data"
+COMMANDS: tuple[tuple[str, str], ...] = (
+    ("/feed", "fiyat akisi durumu (tazelik, kaynak sayisi)"),
+    ("/hisse", "anlik hisse karti (orn. /hisse THYAO)"),
+    ("/start", "acilis/kapanis bildirimlerini ac"),
+    ("/stop", "bildirimleri kapat"),
+)
+# /yardim BILEREK COMMANDS'ta (katalog yuku) YOK ama KNOWN_COMMANDS'ta (yanit
+# yetkisi) VAR (review F-5): CORE'un /yardim'i canliya cikinca (#91) katalog
+# kaydinda (WP-3.2, henuz eklenmedi) cift-sahiplik hic DOGMAZ -- bu bot o ana
+# kadar /yardim'a cevap vermeye devam eder, yalniz gelecekteki oz-kayit
+# cagrisi COMMANDS'tan uretilecegi icin /yardim'i CORE'a bildirmez.
+# Diger alias'lar da katalogda GORUNMEZ ama taninir (geriye-uyum): /h -> /hisse.
+KNOWN_COMMANDS: frozenset[str] = frozenset([c for c, _ in COMMANDS] + ["/h", "/help", "/yardim"])
+
+# Paylasimli komutlar (review F-8, patron karari): /start ve /help hem bu
+# botun HEM VM140 sunucu botunun listesinde -- "benim mi?" kurali bunu COZMEZ
+# (ikisi de kendi komutu sayar, ikisi de cevap verir). GRUPTA (chat_id<0) bu
+# kumeden biri CIPLAK (mention'siz) yazilirsa SESSIZ kalinir; @kullanici_adi
+# ile hedeflenirse (mention-guard'i gecerse) normal cevap verilir. DM'de
+# etkilenmez. NOT: /h BU BOTTA /hisse'nin alias'i (KENDINE OZGU, /help'in
+# DEGIL) -- bu yuzden kumeye DAHIL EDILMEDI; /feed /hisse /stop de kendine
+# ozgu oldugu icin kumeye girmez, grupta ciplak calismaya devam ederler.
+SHARED_COMMANDS: frozenset[str] = frozenset({"/start", "/help"})
+
+
+def _command_mention(text: str | None) -> str | None:
+    """Slash-komutun "@BotName" hedefini doner (yoksa/duz metinse None).
+
+    "/feed@BistCanliBot" -> "BistCanliBot"; "/feed" -> None; "THYAO" -> None.
+    """
+    text = (text or "").strip()
+    if not text.startswith("/"):
+        return None
+    first = text.split(maxsplit=1)[0]
+    if "@" not in first:
+        return None
+    return first.split("@", 1)[1] or None
 
 
 def parse_command(text: str | None) -> tuple[str, str]:
@@ -458,11 +504,12 @@ class TelegramClient:
                 },
             )
             if resp.status_code != 200:
-                logger.warning("sendMessage %s -> %s", chat_id, resp.status_code)
+                # Review G-4: chat_id ham basilmiyor (mask_chat_id, F-4 tek-kaynak).
+                logger.warning("sendMessage %s -> %s", mask_chat_id(chat_id), resp.status_code)
                 return False
             return bool(resp.json().get("ok"))
         except Exception as exc:  # ag hatasi bir chat'i etkilemesin
-            logger.warning("sendMessage hata (%s): %s", chat_id, type(exc).__name__)
+            logger.warning("sendMessage hata (%s): %s", mask_chat_id(chat_id), type(exc).__name__)
             return False
 
     async def send_chat_action(self, chat_id: int | str, action: str = "typing") -> None:
@@ -470,6 +517,24 @@ class TelegramClient:
             await self._client.post(
                 f"{self._base}/sendChatAction", json={"chat_id": chat_id, "action": action}
             )
+
+    async def get_me(self) -> str | None:
+        """getMe: bot'un kendi kullanici adini sorar (review F-1 -- mention-guard
+        icin `TELEGRAM_BOT_USERNAME` config'i BOS ise kesif kanali). Hata/eksik
+        alan -> None (hata FIRLATMAZ -- fail-open, cagiran `_resolve_username`
+        acilisi asla engellemez)."""
+        try:
+            resp = await self._client.post(f"{self._base}/getMe")
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            if not data.get("ok"):
+                return None
+            username = (data.get("result") or {}).get("username")
+            return username if isinstance(username, str) and username else None
+        except Exception as exc:
+            logger.warning("getMe hata (%s) -- kullanici adi tespit edilemedi.", type(exc).__name__)
+            return None
 
     async def get_updates(self, offset: int | None = None) -> list[dict]:
         """Long-poll getUpdates. Hata durumunda ISTISNA firlatir (bos liste ile
@@ -548,27 +613,142 @@ class BistApiClient:
 
 
 # --------------------------------------------------------------------------- #
+# Guvenlik: token'in log'a hicbir yoldan sizmamasi (VM140 28 Tem sizintisiyla
+# ayni sinif -- httpx.HTTPStatusError.raise_for_status() istek URL'ini mesaja
+# gomer, Telegram Bot API'de URL token ICERIR: ".../bot<TOKEN>/getUpdates").
+# --------------------------------------------------------------------------- #
+def _mask_token(text: str) -> str:
+    """Metinden Telegram bot token'ini maskeler. Token bossa (henuz ayarlanmamis
+    /testte) hicbir sey degismez. KAYNAGINDA KES: TUM exception-loglama yollari
+    (getUpdates HTTPStatusError'i, baglanti hatalari, ileride eklenecek her
+    yeni log satiri) bundan gecirilir -- tek bir except dalini yamamak, YENI
+    bir httpx hata yolunun token'i yeniden sizdirmasini engellemez."""
+    token = settings.telegram_bot_token
+    if not token:
+        return text
+    return text.replace(token, "***")
+
+
+def _log_exception(message: str, exc: BaseException) -> None:
+    """`logger.exception()` yerine: traceback'i (istisna mesaji DAHIL, orn.
+    HTTPStatusError'in URL'i) once `_mask_token` ile temizleyip TEK PARCA
+    metin olarak basar. Standart `logger.exception()` traceback'i oldugu gibi
+    yazdigi icin token sizintisina karsi HICBIR garanti vermez."""
+    tb_text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    logger.error("%s\n%s", message, _mask_token(tb_text))
+
+
+def mask_chat_id(chat_id: int | str) -> str:
+    """Chat id'yi log-guvenli hale getirir: isaret korunur, son 4 hane
+    disindaki tum haneler '*' ile degistirilir (orn. '-5130097143' ->
+    '-*******7143'; '42' -> '**42'). TEK KAYNAK (review F-4): runtime log'u
+    (handle_message izinsiz-chat WARN'i) ile `scripts/audit_telegram_registry.py`
+    AYNI algoritmayi kullanir -- ikisi ayri tanimlanirsa (nitekim oyle basladi)
+    biri guncellenip digeri unutulabilir. `scripts/audit_telegram_registry.py`
+    bu fonksiyonu buradan import eder, kendi kopyasini TUTMAZ."""
+    text = str(chat_id)
+    sign = "-" if text.startswith("-") else ""
+    digits = text[1:] if sign else text
+    if len(digits) <= 4:
+        return f"{sign}{'*' * max(0, 4 - len(digits))}{digits}"
+    return f"{sign}{'*' * (len(digits) - 4)}{digits[-4:]}"
+
+
+# Basarili her getUpdates turunda degil, en fazla bu araliktan bir kez INFO
+# heartbeat basilir (R2: bu servis basari yolunda hic loglamiyordu --
+# "saglikli/bosta" ile "olu" log'dan ayirt edilemiyordu, bkz. 10 Agustos
+# teshis yanlisi). ~288 satir/gun (~35 KB/gun) -- json-file log tavaninin
+# cok altinda.
+_HEARTBEAT_INTERVAL_SECONDS = 300.0
+
+
+# --------------------------------------------------------------------------- #
 # Bot: komut yonlendirme + piyasa gecis yayini
 # --------------------------------------------------------------------------- #
 class Bot:
-    def __init__(self, tg: Any, api: Any, registry: ChatRegistry) -> None:
+    def __init__(self, tg: Any, api: Any, registry: ChatRegistry, username: str = "") -> None:
         self._tg = tg
         self._api = api
         self._registry = registry
+        self._username = username
         self._offset: int | None = None
         self._prev_open: bool | None = None
+        # None -> ilk basarili poll_once hemen heartbeat basar (acilis kaniti).
+        # DIKKAT: 0.0 sentinel KULLANILMAZ -- time.monotonic()'in referans
+        # noktasi platforma gore degisir (Linux'ta genelde sistem/container
+        # uptime'i); taze bir CI runner/container'da uptime 300sn'nin ALTINDA
+        # olabilir, bu da "now - 0.0 < 300" ile ilk heartbeat'i SESSIZCE
+        # yutardi (canli tespit edildi: CI'da 3.12/3.13 testleri bu yuzden
+        # kirmiziya dondu, uzun-calisan gelistirme makinesinde hep yesildi).
+        self._last_heartbeat: float | None = None
 
     def _is_allowed(self, chat_id: int | str) -> bool:
+        """FAIL-CLOSED (MEDIUM-2 guvenlik fix): allowlist BOS ise KIMSE yetkili
+        degil. Eskiden bos allowlist "herkes" anlamina geliyordu -- /start diyen
+        HERKES ChatRegistry'ye eklenip acilis/kapanis yayinlarini aliyordu."""
         allowed = settings.telegram_allowed_chats
-        return not allowed or str(chat_id) in allowed
+        if not allowed:
+            return False
+        return str(chat_id) in allowed
 
     async def handle_message(self, chat_id: int, text: str) -> None:
         cmd, arg = parse_command(text)
+        # Review G-2: acik/ortuk ayrimi burada, HAM metinden cikarilir --
+        # `parse_command` bunu kendisi tasimaz (saf metin->niyet eslemesi
+        # olarak kalir; hangi yolun "ortuk" sayilacagi bir yayin-politikasi
+        # sorusudur, `Bot` seviyesinde kalmalidir). "/hisse"/"/h" ACIK
+        # yazilmissa `explicit=True`; duz metin (sembol eslesmis veya
+        # eslesmemis fark etmez) `explicit=False`.
+        explicit = text.strip().startswith("/")
 
         # Guvenlik: TUM komutlar yalniz izinli chat'lerden (admin grubu/kisi) islenir.
-        # Bos allowlist = herkes. Yoksa rastgele biri /hisse ile veri cekemez.
+        # FAIL-CLOSED: bos/tanimsiz allowlist = kimse yetkili degil (_is_allowed).
+        # Izinsiz istek SESSIZCE dusurulur -- ret mesaji YOK. Aksi halde bos
+        # allowlist'te (ki fail-closed'a gecisin ilk anindaki durum budur) HER
+        # mesaja ret-metni giderdi (ret-spam'i, kanal kullanilamaz hale gelirdi).
+        # Deploy sirasi bu yuzden KILITLI: once .env'de TELEGRAM_ALLOWED_CHATS
+        # doldurulur, SONRA bu kod deploy edilir.
         if not self._is_allowed(chat_id):
-            await self._tg.send_message(chat_id, "⛔ Bu bot yalnizca izinli kullanicilar icindir.")
+            logger.warning("Izinsiz chat'ten komut (sessizce dusuruldu): %s", mask_chat_id(chat_id))
+            return
+
+        # Baska bota (@BaskaBot) hedeflenmis bir komutsa sessiz kal (birlesme
+        # tasarimi §5.2). Kendi kullanici adimiz bilinmiyorsa (config bos)
+        # FAIL-OPEN: hedef kontrolu atlanir, bot susmaz -- mevcut davranis korunur.
+        mention = _command_mention(text)
+        if mention and self._username and mention.lower() != self._username.lower():
+            return
+
+        # Paylasimli komutlar (review F-8, patron karari; G-3 sertlestirmesi):
+        # /start ve /help hem bu botun HEM VM140 sunucu botunun listesinde --
+        # yukaridaki "hedeflenmis mi?" guard'i BUNU COZMEZ: username bos ise
+        # (henuz kesfedilmemis/config'siz) fail-open'a duser ve mention DOLU
+        # olsa bile bu guard'i (satir 718) hic tetiklemeden gecer -- mention
+        # YOK durumunu yakalayan eski kontrol (`mention is None and ...`) da
+        # bu araligi KAPATMAZDI, ikisinin ARASINDAKI catlaktan kimliksiz +
+        # hedefli bir paylasimli komut sizabiliyordu (olcum: username="",
+        # grupta "/start@Bisteyes_server_bot" -> TAM KART gonderildi).
+        # Kural belirsizlige KAPATILDI: "kendi adimla hedeflendigimi
+        # KANITLAYAMIYORSAM cevap verme." Grupta paylasimli bir komuta YALNIZ
+        # mention DOLU ve kendi kullanici adimiz DOLU ve ikisi ESLESIYORSA
+        # cevap verilir; diger TUM hallerde (mention yok, username bos,
+        # mention baska bota) SESSIZ kalinir. Daraltma YALNIZ paylasimli komut
+        # + grup icindir -- paylasimli OLMAYAN komutlarda (orn. /feed@BirBot)
+        # yukaridaki mention-guard zaten fail-open'i KORUR, burasi dokunmaz.
+        # DM'de (chat_id>0) belirsizlik yok, davranis DEGISMEZ.
+        if cmd in SHARED_COMMANDS and chat_id < 0:
+            targeted = bool(
+                mention and self._username and mention.lower() == self._username.lower()
+            )
+            if not targeted:
+                return
+
+        # "Benim mi?" (birlesme tasarimi §5.2/§8.3): slash-komut kendi listemde
+        # yoksa SESSIZ kal. Bilinmeyen-komut yanitini artik YALNIZ katalog
+        # sahibi CORE uretir; bu bot kendi disindaki slash-komutlara cevap
+        # VERMEZ. Duz metin (cmd=="") bu kontrolden ETKILENMEZ -- fiyat botunun
+        # alani (§3 karar 1), asagidaki fallback'e aynen devam eder.
+        if cmd and cmd not in KNOWN_COMMANDS:
             return
 
         if cmd == "/start":
@@ -586,7 +766,7 @@ class Bot:
             await self._tg.send_message(chat_id, format_help())
             return
 
-        if cmd == "/durum":
+        if cmd == "/feed":
             ready = await self._api.get_ready()
             await self._tg.send_message(chat_id, format_status(ready))
             return
@@ -598,19 +778,40 @@ class Bot:
                     chat_id, "Kullanim: <code>/hisse THYAO</code> ya da duz <code>THYAO</code>"
                 )
                 return
-            await self._send_quote_card(chat_id, symbol)
+            await self._send_quote_card(chat_id, symbol, explicit=explicit)
             return
 
-        # Bilinmeyen komut / duz metin -> kisa yonlendirme.
+        # Bilinmeyen komut / duz metin -> kisa yonlendirme (review G-1: yalniz
+        # DM'de. Grupta bu fallback yalniz _SYMBOL_RE'ye uyan kisa ASCII metni
+        # DEGIL, kalan TUM taninmayan metni de kapsiyordu -- olcum, Turkce
+        # harf iceren veya >=7 karakterli siradan cumlelerin neredeyse tamaminin
+        # buraya dustugunu gosterdi; kapatilan #75'in kucuk yarisiydi).
+        if chat_id < 0:
+            return
         await self._tg.send_message(
             chat_id,
             "Anlamadim. 🤔 Sembol yazin (orn. <code>THYAO</code>) ya da <code>/yardim</code>.",
         )
 
-    async def _send_quote_card(self, chat_id: int, symbol: str) -> None:
+    async def _send_quote_card(self, chat_id: int, symbol: str, *, explicit: bool) -> None:
         await self._tg.send_chat_action(chat_id, "typing")
         quote = await self._api.get_quote(symbol)
         if not quote or quote.get("price") is None:
+            # Review F-6/G-2: _SYMBOL_RE (2-6 harf/rakam) kisa Turkce kelimeleri
+            # (tamam/evet/olur/peki/ok/hayir/bugun...) sembol sorgusu sayip
+            # "Sembol bulunamadi" kartini ortak kanalin en gurultulu yoluna
+            # cevirdi -- ama susturma yanlis KATMANDAYDI: bu fonksiyon hem
+            # ORTUK yolun (duz metin -> parse_command) HEM ACIK "/hisse THYAO"
+            # yolunun ortak noktasi, ikisini de kapsiyordu. Operator kanalda
+            # ACIKCA /hisse THYAO yazip feed'i kontrol ederken api:8000 dusiikse
+            # (BistApiClient._get her hatada None + yalniz logger.debug, INFO
+            # seviyede GORUNMEZ) elde SESSIZLIKTEN baska sinyal kalmiyordu --
+            # 10 Agustos yanlis-teshisiyle AYNI sinif hata (heartbeat tam bunun
+            # icin eklenmisti). Daraltma: sessizlik YALNIZ ORTUK yolda (grupta,
+            # explicit=False); ACIK "/hisse" komutu grupta da CEVAP alir.
+            # DM'de (chat_id>0) davranis hicbir zaman degismedi.
+            if chat_id < 0 and not explicit:
+                return
             await self._tg.send_message(
                 chat_id, format_quote_card({"symbol": symbol, "price": None})
             )
@@ -634,8 +835,9 @@ class Bot:
                 continue
             try:
                 await self.handle_message(chat_id, text)
-            except Exception:
-                logger.exception("Mesaj isleme hatasi (chat=%s)", chat_id)
+            except Exception as exc:
+                # Review G-4: chat_id ham basilmiyor (mask_chat_id, F-4 tek-kaynak).
+                _log_exception(f"Mesaj isleme hatasi (chat={mask_chat_id(chat_id)})", exc)
 
     async def market_tick(self, now: Any = None) -> str | None:
         """Piyasa durumunu kontrol eder; gecis varsa TUM chat'lere sessiz yayin."""
@@ -653,13 +855,35 @@ class Bot:
 
     async def _broadcast(self, text: str) -> None:
         # Acilis/kapanis "sessiz bir sekilde" (disable_notification=True).
+        # Review F-3: ChatRegistry'de KAYITLI olmak yetkili olmak DEMEK
+        # DEGIL -- allowlist filtresi olmadan MEDIUM-2 fix'i yarim kalirdi
+        # ("kayda girme" kapanir, "yayin alma" acik kalir). Eski/manuel bir
+        # kayit artik allowlist'te degilse yayin ALMAZ.
         for chat_id in await self._registry.all():
+            if not self._is_allowed(chat_id):
+                continue
             await self._tg.send_message(chat_id, text, disable_notification=True)
 
     async def run(self) -> None:
         # Ilk turda mevcut durumu "onceki" kabul et (baslar baslamaz spam atma).
         self._prev_open = is_market_open()
         await asyncio.gather(self._poll_loop(), self._market_loop())
+
+    def _maybe_heartbeat(self) -> None:
+        """R2: sessizligin "saglikli-bosta" ile "olu"yu ayirt edilemez kilmasina
+        karsi -- basarili her getUpdates turunda DEGIL, en fazla
+        `_HEARTBEAT_INTERVAL_SECONDS`'ta bir INFO heartbeat basar. Ilk basarili
+        turda (`_last_heartbeat is None`) hemen basar -- acilis kaniti 5 dakika
+        beklemez. `None` kontrolu BILEREK degere degil VARLIGA bakar (bkz.
+        __init__ yorumu -- time.monotonic()'in mutlak degerine guvenilmez)."""
+        now = time.monotonic()
+        if (
+            self._last_heartbeat is not None
+            and now - self._last_heartbeat < _HEARTBEAT_INTERVAL_SECONDS
+        ):
+            return
+        self._last_heartbeat = now
+        logger.info("Telegram bot canli (getUpdates basarili).")
 
     async def _poll_loop(self) -> None:
         # Backoff: getUpdates hata verirse (ag/Telegram 5xx/429) busy-loop yerine
@@ -669,10 +893,11 @@ class Bot:
             try:
                 await self.poll_once()
                 backoff = 1.0
+                self._maybe_heartbeat()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                logger.exception("Poll dongusu hatasi; %.0f sn sonra tekrar", backoff)
+            except Exception as exc:
+                _log_exception(f"Poll dongusu hatasi; {backoff:.0f} sn sonra tekrar", exc)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 60.0)
 
@@ -681,14 +906,58 @@ class Bot:
             await asyncio.sleep(settings.telegram_market_poll_seconds)
             try:
                 await self.market_tick()
-            except Exception:
-                logger.exception("Piyasa gecis kontrolu hatasi")
+            except Exception as exc:
+                _log_exception("Piyasa gecis kontrolu hatasi", exc)
 
 
 # --------------------------------------------------------------------------- #
 # Giris noktasi
 # --------------------------------------------------------------------------- #
+async def _resolve_username(tg: Any) -> str:
+    """Mention-guard icin kullanici adi kesfi, UC KADEMELI (review F-1):
+    (1) `TELEGRAM_BOT_USERNAME` config'i doluysa DOGRUDAN onu doner -- ek ag
+    cagrisi YAPILMAZ (deterministik, testte/offline'da bile calisir)
+    (2) bossa `tg.get_me()` denenir (VM140 emsali -- kardes bot username'i
+    boyle kendi kesfediyor) (3) o da basarisiz/bos donerse "" doner; cagiran
+    (`_warn_if_mention_guard_disabled`) bunu operator icin loglar."""
+    username = settings.telegram_bot_username
+    if username:
+        return username
+    return await tg.get_me() or ""
+
+
+def _warn_if_mention_guard_disabled(username: str) -> None:
+    """Acilista BIR KEZ cagrilir: kesfedilen kullanici adi (config VEYA getMe)
+    bossa mention-guard (@BaskaBot hedef kontrolu, handle_message) sessizce
+    fail-open'a duser -- bu, kesif basarisiz olursa korumanin HIC VAR OLMAMIS
+    gibi davranmasina yol acar ve fark edilmez. Operator gorsun diye acik bir
+    WARNING basar."""
+    if not username:
+        logger.warning(
+            "TELEGRAM_BOT_USERNAME tanimli degil VE getMe basarisiz -- "
+            'mention-guard ("/komut@BaskaBot" hedef kontrolu) devre disi '
+            "(fail-open). Baska bota yazilan komutlar bu bota da cevap verebilir."
+        )
+
+
+def _warn_if_allowlist_empty() -> None:
+    """Acilista BIR KEZ cagrilir (review F-2, plan WP-5.1): `TELEGRAM_ALLOWED_CHATS`
+    bossa (fail-closed) bot TAMAMEN DILSIZ olur -- hicbir chat'e hicbir yanit
+    vermez (bkz. `_is_allowed`). Bu durum yalniz BIRI mesaj yazip sessizligi
+    fark edince ortaya cikar; kimse yazmazsa hic anlasilmaz. Operator gorsun
+    diye acik bir WARNING basar. FAIL-FAST EXIT YAPILMAZ: `restart: unless-
+    stopped` altinda crash-loop'a donerdi -- fiyat botu icin sessiz durmaktan
+    daha kotu bir sonuc."""
+    if not settings.telegram_allowed_chats:
+        logger.warning(
+            "TELEGRAM_ALLOWED_CHATS bos -- fail-closed: bot HICBIR chat'e "
+            "yanit vermeyecek (hicbir chat yetkili sayilmaz). Canliya almadan "
+            "once bu listeyi doldurun."
+        )
+
+
 async def _run() -> None:
+    _warn_if_allowlist_empty()
     redis = None
     if settings.redis_enabled:
         try:
@@ -705,7 +974,9 @@ async def _run() -> None:
     registry = ChatRegistry(redis=redis)
     tg = TelegramClient(settings.telegram_bot_token, poll_timeout=settings.telegram_poll_timeout)
     api = BistApiClient(settings.telegram_api_url, settings.telegram_api_key)
-    bot = Bot(tg, api, registry)
+    username = await _resolve_username(tg)
+    _warn_if_mention_guard_disabled(username)
+    bot = Bot(tg, api, registry, username=username)
     logger.info("Telegram bot basladi (API=%s).", settings.telegram_api_url)
     try:
         await bot.run()
