@@ -281,7 +281,8 @@ def format_market_close(
 
 
 def format_status(ready: dict, now: datetime | None = None) -> str:
-    """/durum karti: piyasa, izlenen adet, veri tazeligi, aktif kaynak SAYISI.
+    """/feed karti (eski adi /durum, birlesme tasarimi K-1): piyasa, izlenen
+    adet, veri tazeligi, aktif kaynak SAYISI.
 
     Kaynak ADLARI hicbir yerde gecmez; yalnizca saglikli/toplam sayisi verilir.
     """
@@ -323,7 +324,7 @@ def format_welcome(watch_count: int, now: datetime | None = None) -> str:
         _DIV,
         "<b>Komutlar</b>",
         "├ Sembol yazın (<code>THYAO</code>) → anlık kart",
-        "├ /durum → sistem durumu",
+        "├ /feed → fiyat akışı durumu",
         "├ /yardim → yardım",
         "└ /stop → bildirimleri kapat",
         _DIV,
@@ -341,7 +342,7 @@ def format_help(now: datetime | None = None) -> str:
         "<b>Komutlar</b>",
         "├ <code>THYAO</code> → anlık hisse kartı",
         "├ <code>/hisse THYAO</code> → anlık kart",
-        "├ /durum → sistem durumu",
+        "├ /feed → fiyat akışı durumu",
         "├ /start → bildirimleri aç",
         "└ /stop → bildirimleri kapat",
         _DIV,
@@ -355,6 +356,35 @@ def format_help(now: datetime | None = None) -> str:
 # Komut ayristirma (saf)
 # --------------------------------------------------------------------------- #
 _SYMBOL_RE = re.compile(r"[A-Za-z0-9]{2,6}$")
+
+# Bot'un KENDI komut listesi — TEK KAYNAK (birlesme tasarimi §4/§5.2: katalog
+# YONLENDIRMEZ, CORE'daki command_registry'den OKUNMAZ). Ileride acilista
+# CORE'a bildirilecek komut-kayit cagrisi (WP-3.2, bu degisikligin KAPSAMI
+# DISINDA) bu listeden uretilecek -- yapisi simdiden buna hazir.
+BOT_ID = "bist-data"
+COMMANDS: tuple[tuple[str, str], ...] = (
+    ("/feed", "fiyat akisi durumu (tazelik, kaynak sayisi)"),
+    ("/hisse", "anlik hisse karti (orn. /hisse THYAO)"),
+    ("/start", "acilis/kapanis bildirimlerini ac"),
+    ("/stop", "bildirimleri kapat"),
+    ("/yardim", "komut listesi"),
+)
+# Alias'lar katalogda GORUNMEZ ama taninir (geriye-uyum): /h -> /hisse, /help -> /yardim.
+KNOWN_COMMANDS: frozenset[str] = frozenset([c for c, _ in COMMANDS] + ["/h", "/help"])
+
+
+def _command_mention(text: str | None) -> str | None:
+    """Slash-komutun "@BotName" hedefini doner (yoksa/duz metinse None).
+
+    "/feed@BistCanliBot" -> "BistCanliBot"; "/feed" -> None; "THYAO" -> None.
+    """
+    text = (text or "").strip()
+    if not text.startswith("/"):
+        return None
+    first = text.split(maxsplit=1)[0]
+    if "@" not in first:
+        return None
+    return first.split("@", 1)[1] or None
 
 
 def parse_command(text: str | None) -> tuple[str, str]:
@@ -551,10 +581,11 @@ class BistApiClient:
 # Bot: komut yonlendirme + piyasa gecis yayini
 # --------------------------------------------------------------------------- #
 class Bot:
-    def __init__(self, tg: Any, api: Any, registry: ChatRegistry) -> None:
+    def __init__(self, tg: Any, api: Any, registry: ChatRegistry, username: str = "") -> None:
         self._tg = tg
         self._api = api
         self._registry = registry
+        self._username = username
         self._offset: int | None = None
         self._prev_open: bool | None = None
 
@@ -581,6 +612,21 @@ class Bot:
             logger.warning("Izinsiz chat'ten komut (sessizce dusuruldu): %s", chat_id)
             return
 
+        # Baska bota (@BaskaBot) hedeflenmis bir komutsa sessiz kal (birlesme
+        # tasarimi §5.2). Kendi kullanici adimiz bilinmiyorsa (config bos)
+        # FAIL-OPEN: hedef kontrolu atlanir, bot susmaz -- mevcut davranis korunur.
+        mention = _command_mention(text)
+        if mention and self._username and mention.lower() != self._username.lower():
+            return
+
+        # "Benim mi?" (birlesme tasarimi §5.2/§8.3): slash-komut kendi listemde
+        # yoksa SESSIZ kal. Bilinmeyen-komut yanitini artik YALNIZ katalog
+        # sahibi CORE uretir; bu bot kendi disindaki slash-komutlara cevap
+        # VERMEZ. Duz metin (cmd=="") bu kontrolden ETKILENMEZ -- fiyat botunun
+        # alani (§3 karar 1), asagidaki fallback'e aynen devam eder.
+        if cmd and cmd not in KNOWN_COMMANDS:
+            return
+
         if cmd == "/start":
             await self._registry.add(chat_id)
             count = await self._api.get_symbols_count()
@@ -596,7 +642,7 @@ class Bot:
             await self._tg.send_message(chat_id, format_help())
             return
 
-        if cmd == "/durum":
+        if cmd == "/feed":
             ready = await self._api.get_ready()
             await self._tg.send_message(chat_id, format_status(ready))
             return
@@ -715,7 +761,7 @@ async def _run() -> None:
     registry = ChatRegistry(redis=redis)
     tg = TelegramClient(settings.telegram_bot_token, poll_timeout=settings.telegram_poll_timeout)
     api = BistApiClient(settings.telegram_api_url, settings.telegram_api_key)
-    bot = Bot(tg, api, registry)
+    bot = Bot(tg, api, registry, username=settings.telegram_bot_username)
     logger.info("Telegram bot basladi (API=%s).", settings.telegram_api_url)
     try:
         await bot.run()

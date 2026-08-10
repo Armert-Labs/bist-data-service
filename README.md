@@ -925,6 +925,7 @@ bir istemcisidir (ham `httpx`; `python-telegram-bot` kullanmaz). Varsayılan
    TELEGRAM_API_URL=http://api:8000       # compose ağı içinde
    # TELEGRAM_API_KEY=...                 # BIST API auth açıksa X-API-Key
    TELEGRAM_ALLOWED_CHATS=123,456          # ZORUNLU: boş = kimse yetkili değil (fail-closed)
+   # TELEGRAM_BOT_USERNAME=BistCanliBot    # opsiyonel: @BaskaBot hedefli komutları susturmak için
    ```
 3. `docker compose up -d bot`
 4. Telegram'da bota **`/start`** gönderin (chat kaydı; kayıtlı chat'ler Redis'te tutulur).
@@ -935,9 +936,13 @@ bir istemcisidir (ham `httpx`; `python-telegram-bot` kullanmaz). Varsayılan
 |---|---|
 | `/start` | Chat'i kaydeder + şık karşılama |
 | `THYAO` · `/hisse THYAO` | Anlık hisse kartı (fiyat, değişim, gün içi) |
-| `/durum` | Piyasa durumu, izlenen sayı, tazelik, kaynak sağlığı |
+| `/feed` | Piyasa durumu, izlenen sayı, tazelik, kaynak sağlığı |
 | `/yardim` | Komut listesi |
 | `/stop` | Bildirimleri kapatır (kaydı siler) |
+
+Kendisine ait olmayan bir slash-komut (örn. `/pozisyonlar` — CORE botunun komutu) bu
+bota gelirse **sessiz kalır**; yanıtı yalnız o komutun sahibi bot üretir. Düz metin
+(slash'sız — sembol sorgusu) davranışı bundan etkilenmez.
 
 ### Otomatik bildirimler
 

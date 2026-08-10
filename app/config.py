@@ -517,6 +517,12 @@ class Settings:
     telegram_market_poll_seconds: float = field(
         default_factory=lambda: _get_float("TELEGRAM_MARKET_POLL_SECONDS", 30.0)
     )
+    # Telegram bot birlesme tasarimi §5.2: "/komut@BaskaBot" hedefi bu bota ait
+    # DEGILSE sessiz kalinir. Bos ise hedef kontrolu FAIL-OPEN atlanir (bot
+    # susmaz) -- BotFather kullanici adi (orn. "BistCanliBot", @ OLMADAN).
+    telegram_bot_username: str = field(
+        default_factory=lambda: _get_str("TELEGRAM_BOT_USERNAME", "")
+    )
 
     # --- Loglama ---
     log_level: str = field(default_factory=lambda: _get_str("LOG_LEVEL", "INFO"))

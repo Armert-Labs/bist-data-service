@@ -265,7 +265,7 @@ def test_format_welcome():
 def test_format_help():
     msg = tb.format_help()
     assert "YARDIM" in msg
-    assert "/durum" in msg
+    assert "/feed" in msg
     assert "/stop" in msg
     assert "━━━" in msg
 
@@ -335,6 +335,24 @@ def test_parse_command_start_stop():
 def test_parse_command_unknown():
     assert tb.parse_command("merhaba dunya") == ("", "merhaba dunya")
     assert tb.parse_command("") == ("", "")
+
+
+# --------------------------------------------------------------------------- #
+# _command_mention (saf) — birlesme tasarimi §5.2, @BaskaBot hedefi tespiti
+# --------------------------------------------------------------------------- #
+
+
+def test_command_mention_present():
+    assert tb._command_mention("/feed@BistCanliBot") == "BistCanliBot"
+    assert tb._command_mention("/feed@BistCanliBot arg") == "BistCanliBot"
+
+
+def test_command_mention_absent():
+    assert tb._command_mention("/feed") is None
+    assert tb._command_mention("THYAO") is None
+    assert tb._command_mention("merhaba") is None
+    assert tb._command_mention("") is None
+    assert tb._command_mention(None) is None
 
 
 def test_detect_transition():
@@ -553,12 +571,77 @@ async def test_bot_hisse_not_found(override_settings):
 
 
 async def test_bot_unknown_command_guidance(override_settings):
+    # REGRESYON KORUMASI: duz metin (slash'siz) her zaman cevap almali -- fiyat
+    # botu, serbest metne cevap veren TEK bot (birlesme tasarimi §3 karar 1);
+    # asagidaki "benim mi?" susturma kurali BU YOLU ETKILEMEMELI.
     override_settings(telegram_allowed_chats=["1"])
     tg = _FakeTelegram()
     bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())
     await bot.handle_message(1, "merhaba dunya")
     assert tg.sent
     assert "/yardim" in tg.sent[-1][1]
+
+
+# --------------------------------------------------------------------------- #
+# Birlesme tasarimi §5.2: kendisine ait olmayan slash-komutta SESSIZLIK
+# --------------------------------------------------------------------------- #
+
+
+async def test_bot_feed_sends_status(override_settings):
+    # Kendi komutu (/durum'un yeni adi /feed, K-1) -> normal cevap.
+    override_settings(telegram_allowed_chats=["1"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())
+    await bot.handle_message(1, "/feed")
+    assert tg.sent
+    assert "DURUM" in tg.sent[-1][1]
+
+
+async def test_bot_old_durum_command_removed(override_settings):
+    # /durum artik CORE'a ait (K-1) -- bu bot geriye-uyum ALIASI TUTMAZ,
+    # baskasinin komutu gibi sessiz kalir.
+    override_settings(telegram_allowed_chats=["1"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())
+    await bot.handle_message(1, "/durum")
+    assert tg.sent == []
+
+
+async def test_bot_silent_on_other_bots_command(override_settings):
+    # MUHUR: _is_allowed sonrasindaki "if cmd and cmd not in KNOWN_COMMANDS:
+    # return" satiri gecici sokulunce bu test KIRMIZIYA doner (asagida kanitli).
+    override_settings(telegram_allowed_chats=["1"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())
+    await bot.handle_message(1, "/pozisyonlar")  # CORE'un komutu
+    assert tg.sent == []
+
+
+async def test_bot_silent_on_mention_to_other_bot(override_settings):
+    # "/feed@BaskaBot" -- kendi komutumuz ama hedef baska bir bot -> sessiz.
+    override_settings(telegram_allowed_chats=["1"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry(), username="BistCanliBot")
+    await bot.handle_message(1, "/feed@BaskaBot")
+    assert tg.sent == []
+
+
+async def test_bot_mention_to_self_answers_case_insensitive(override_settings):
+    override_settings(telegram_allowed_chats=["1"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry(), username="BistCanliBot")
+    await bot.handle_message(1, "/feed@bistcanlibot")
+    assert tg.sent  # kendi adimiz (buyuk/kucuk harf fark etmez) -> cevap
+
+
+async def test_bot_mention_check_fail_open_without_username(override_settings):
+    # Bot kendi kullanici adini bilmiyorsa (username="" varsayilan) hedef
+    # kontrolu ATLANIR -- fail-open, mevcut davranis korunur (bot susmaz).
+    override_settings(telegram_allowed_chats=["1"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())  # username verilmedi
+    await bot.handle_message(1, "/feed@BaskaBot")
+    assert tg.sent
 
 
 async def test_bot_allowed_chats_blocks_stranger(override_settings):
@@ -590,7 +673,7 @@ async def test_empty_allowlist_denies_everyone_silently(override_settings):
 async def test_empty_allowlist_denies_every_command_type(override_settings):
     override_settings(telegram_allowed_chats=[])
     q = {"symbol": "THYAO", "price": 10.0, "change": 0.1, "change_percent": 1.0}
-    for text in ("/start", "/stop", "/durum", "/hisse THYAO", "THYAO", "merhaba"):
+    for text in ("/start", "/stop", "/feed", "/hisse THYAO", "THYAO", "merhaba"):
         tg = _FakeTelegram()
         bot = tb.Bot(tg, _FakeApi(quote=q), tb.ChatRegistry())
         await bot.handle_message(999, text)
@@ -603,13 +686,13 @@ async def test_populated_allowlist_only_listed_chats_pass(override_settings):
     bot_ok = tb.Bot(tg_ok, _FakeApi(), tb.ChatRegistry())
     bot_bad = tb.Bot(tg_bad, _FakeApi(), tb.ChatRegistry())
 
-    await bot_ok.handle_message(111, "/durum")
+    await bot_ok.handle_message(111, "/feed")
     assert tg_ok.sent  # listede -> yanit gelir
 
-    await bot_ok.handle_message(-222, "/durum")
+    await bot_ok.handle_message(-222, "/feed")
     assert len(tg_ok.sent) == 2  # negatif (grup) chat id de listede -> yanit gelir
 
-    await bot_bad.handle_message(333, "/durum")
+    await bot_bad.handle_message(333, "/feed")
     assert tg_bad.sent == []  # listede degil -> sessiz
 
 
@@ -619,7 +702,7 @@ async def test_unauthorized_chat_gets_no_rejection_message(override_settings):
     override_settings(telegram_allowed_chats=["111"])
     tg = _FakeTelegram()
     bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())
-    await bot.handle_message(222, "/durum")
+    await bot.handle_message(222, "/feed")
     assert tg.sent == []
     assert not any("izinli" in text.lower() for _, text in tg.sent)
 
@@ -659,5 +742,5 @@ async def test_all_commands_require_allowed_chat(override_settings):
     # izinli grup calisir
     tg2 = _FakeTelegram()
     bot2 = tb.Bot(tg2, _FakeApi(quote=q), tb.ChatRegistry())
-    await bot2.handle_message(-5130097143, "/durum")
+    await bot2.handle_message(-5130097143, "/feed")
     assert tg2.sent and "izinli" not in tg2.sent[0][1].lower()
