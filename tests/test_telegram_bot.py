@@ -1042,6 +1042,23 @@ async def test_group_bare_feed_still_answers(override_settings):
     assert tg.sent
 
 
+async def test_group_bare_start_is_silent_regardless_of_username(override_settings):
+    # Pekistirme: F-8 karari (`mention is None and cmd in SHARED_COMMANDS and
+    # chat_id < 0`) `self._username`'e HIC BAKMIYOR -- ama bu su anki KOD
+    # YAPISININ bir sonucu, testle KILITLENMEMIS bir DEGISMEZ degildi. Bu
+    # test o boslugu kapatir: kesif basarisiz olup username bos kalsa BILE
+    # (getMe hem de config ikisi de basarisiz) grupta ciplak paylasimli komut
+    # yine sessiz kalmali -- aksi halde guard'lar ileride birlestirilir/ortak
+    # bir yardimciya tasinirsa bu bagimsizlik sessizce kaybolabilir ve hicbir
+    # test kirilmaz. (VM140 kardes botta bu senaryo zaten acikca test
+    # ediliyordu; burada eksikti.)
+    override_settings(telegram_allowed_chats=["-100"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())  # username verilmedi (bos)
+    await bot.handle_message(-100, "/start")
+    assert tg.sent == []
+
+
 async def test_bot_allowed_chats_blocks_stranger(override_settings):
     override_settings(telegram_allowed_chats=["111"])
     tg, reg = _FakeTelegram(), tb.ChatRegistry()
