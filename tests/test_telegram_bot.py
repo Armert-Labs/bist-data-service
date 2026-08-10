@@ -722,6 +722,20 @@ async def test_bot_unknown_command_guidance(override_settings):
     assert "/yardim" in tg.sent[-1][1]
 
 
+async def test_bot_unknown_command_guidance_group_is_silent(override_settings):
+    # Review G-1 MUHUR: eski F-6 yalniz _SYMBOL_RE'ye UYAN metni (_send_quote_card
+    # icinden) susturuyordu; UYMAYAN metin (Turkce harf iceren/uzun cumleler) bu
+    # fallback'e dusup gruptaki gurultunun BUYUK kismini aciyordu (olcum: "tamam"
+    # sessiz ama "merhaba dunya"/"bugun ne olacak"/"sey" -> "Anlamadim 🤔").
+    # Asagidaki "if chat_id < 0: return" satiri gecici sokulunce bu test
+    # KIRMIZIYA doner (asagida kanitli). DM davranisi (yukaridaki test) DEGISMEZ.
+    override_settings(telegram_allowed_chats=["-100"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())
+    await bot.handle_message(-100, "merhaba dunya")
+    assert tg.sent == []
+
+
 # --------------------------------------------------------------------------- #
 # Birlesme tasarimi §5.2: kendisine ait olmayan slash-komutta SESSIZLIK
 # --------------------------------------------------------------------------- #
@@ -962,13 +976,31 @@ async def test_bot_still_answers_yardim_after_catalog_removal(override_settings)
 
 
 async def test_group_chat_symbol_not_found_is_silent(override_settings):
-    # MUHUR: _send_quote_card icindeki "if chat_id < 0: return" satiri gecici
-    # sokulunce bu test KIRMIZIYA doner (asagida kanitli).
+    # MUHUR: _send_quote_card icindeki "if chat_id < 0 and not explicit: return"
+    # satiri gecici sokulunce (ya da "and not explicit" kaldirilinca) bu test
+    # KIRMIZIYA doner (asagida kanitli). "tamam" ORTUK yoldan gelir (duz metin
+    # -> parse_command -> /hisse), susturma G-2'den sonra da bu yolu kapsar.
     override_settings(telegram_allowed_chats=["-100"])
     tg = _FakeTelegram()
     bot = tb.Bot(tg, _FakeApi(quote=None), tb.ChatRegistry())
     await bot.handle_message(-100, "tamam")
     assert tg.sent == []
+
+
+async def test_group_explicit_hisse_not_found_still_answers(override_settings):
+    # Review G-2 MUHUR: eski F-6 susturmasi ORTUK ve ACIK yollarin ORTAK
+    # noktasi olan _send_quote_card'i ayrimsiz kapsiyordu -- operator kanalda
+    # ACIKCA "/hisse THYAO" yazip api:8000 dususunu kontrol ederken (BistApiClient
+    # get_quote None doner) HICBIR SEY gelmiyordu (10 Agustos yanlis-teshisiyle
+    # ayni sinif; heartbeat tam bunun icin eklenmisti). `explicit` parametresi
+    # gecici "or True"/kaldirilirsa (yani ACIK yol da susturulursa) bu test
+    # KIRMIZIYA doner (asagida kanitli).
+    override_settings(telegram_allowed_chats=["-100"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(quote=None), tb.ChatRegistry())
+    await bot.handle_message(-100, "/hisse THYAO")
+    assert tg.sent
+    assert "bulunamadi" in tg.sent[-1][1].lower()
 
 
 async def test_group_chat_symbol_found_still_sends_card(override_settings):
@@ -997,8 +1029,9 @@ async def test_dm_symbol_not_found_still_sends_card(override_settings):
 
 
 async def test_group_bare_start_is_silent(override_settings):
-    # MUHUR: "if mention is None and cmd in SHARED_COMMANDS and chat_id < 0:
-    # return" satiri gecici sokulunce bu test KIRMIZIYA doner (asagida kanitli).
+    # MUHUR (G-3 sonrasi guncellendi): "if cmd in SHARED_COMMANDS and chat_id
+    # < 0: ... if not targeted: return" bloku gecici sokulunce bu test
+    # KIRMIZIYA doner (asagida kanitli).
     override_settings(telegram_allowed_chats=["-100"])
     tg = _FakeTelegram()
     bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry(), username="armert_bist_canli_bot")
@@ -1043,20 +1076,50 @@ async def test_group_bare_feed_still_answers(override_settings):
 
 
 async def test_group_bare_start_is_silent_regardless_of_username(override_settings):
-    # Pekistirme: F-8 karari (`mention is None and cmd in SHARED_COMMANDS and
-    # chat_id < 0`) `self._username`'e HIC BAKMIYOR -- ama bu su anki KOD
-    # YAPISININ bir sonucu, testle KILITLENMEMIS bir DEGISMEZ degildi. Bu
-    # test o boslugu kapatir: kesif basarisiz olup username bos kalsa BILE
-    # (getMe hem de config ikisi de basarisiz) grupta ciplak paylasimli komut
-    # yine sessiz kalmali -- aksi halde guard'lar ileride birlestirilir/ortak
-    # bir yardimciya tasinirsa bu bagimsizlik sessizce kaybolabilir ve hicbir
-    # test kirilmaz. (VM140 kardes botta bu senaryo zaten acikca test
-    # ediliyordu; burada eksikti.)
+    # Pekistirme: G-3 sonrasi karar (`targeted = mention and self._username and
+    # mention.lower() == self._username.lower()`) ciplak (mention=None)
+    # mesajlarda HER ZAMAN `targeted=False` -- `self._username` degeri hic
+    # ETKI ETMEZ. Bu, kod yapisinin bir sonucu; testle KILITLENMEMIS bir
+    # DEGISMEZ olarak kalirsa guard'lar ileride birlestirilir/ortak bir
+    # yardimciya tasinirsa bagimsizlik sessizce kaybolabilir. (VM140 kardes
+    # botta bu senaryo zaten acikca test ediliyordu; burada eksikti.)
     override_settings(telegram_allowed_chats=["-100"])
     tg = _FakeTelegram()
     bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())  # username verilmedi (bos)
     await bot.handle_message(-100, "/start")
     assert tg.sent == []
+
+
+async def test_group_start_mentioned_but_username_unknown_is_silent(override_settings):
+    # Review G-3 MUHUR (backlog #104'un yapisal yarisi): eski kod, mention
+    # DOLU oldugunda "mention is None and ..." kontrolunu (o zamanki tek
+    # susturma) hic tetiklemiyordu; kendi kullanici adimiz "" (kesif
+    # basarisiz/config'siz) oldugunda yukaridaki mention-guard (`mention and
+    # self._username and ...`) da fail-open'a dusuyordu -- ikisinin ARASINDAKI
+    # catlaktan kimliksiz+hedefli bir paylasimli komut TAM KART aliyordu
+    # (olcum: bu senaryoda eskiden tg.sent DOLUYDU). Simdi: "kendi adimla
+    # hedeflendigimi KANITLAYAMIYORSAM cevap verme" -> sessiz. `targeted`
+    # hesabindan "bool(self._username)" cikarilirsa bu test KIRMIZIYA doner
+    # (asagida kanitli).
+    override_settings(telegram_allowed_chats=["-100"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())  # username verilmedi (bos)
+    await bot.handle_message(-100, "/start@Bisteyes_server_bot")
+    assert tg.sent == []
+
+
+async def test_group_bare_feed_mentioning_other_bot_still_answers_when_username_unknown(
+    override_settings,
+):
+    # EN KOLAY KIRILAN (G-3): daraltma YALNIZ paylasimli komutlara (SHARED_COMMANDS)
+    # uygulanmali -- paylasimli OLMAYAN bir komutta (/feed), kendi kullanici
+    # adimiz bilinmese BILE (eski fail-open korunur) bot susmamali. G-3 bloku
+    # yanlislikla TUM komutlara genisletilirse bu test KIRMIZIYA doner.
+    override_settings(telegram_allowed_chats=["-100"])
+    tg = _FakeTelegram()
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())  # username verilmedi (bos)
+    await bot.handle_message(-100, "/feed@BirBot")
+    assert tg.sent
 
 
 async def test_bot_allowed_chats_blocks_stranger(override_settings):

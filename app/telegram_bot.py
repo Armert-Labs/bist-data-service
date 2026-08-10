@@ -504,11 +504,12 @@ class TelegramClient:
                 },
             )
             if resp.status_code != 200:
-                logger.warning("sendMessage %s -> %s", chat_id, resp.status_code)
+                # Review G-4: chat_id ham basilmiyor (mask_chat_id, F-4 tek-kaynak).
+                logger.warning("sendMessage %s -> %s", mask_chat_id(chat_id), resp.status_code)
                 return False
             return bool(resp.json().get("ok"))
         except Exception as exc:  # ag hatasi bir chat'i etkilemesin
-            logger.warning("sendMessage hata (%s): %s", chat_id, type(exc).__name__)
+            logger.warning("sendMessage hata (%s): %s", mask_chat_id(chat_id), type(exc).__name__)
             return False
 
     async def send_chat_action(self, chat_id: int | str, action: str = "typing") -> None:
@@ -692,6 +693,13 @@ class Bot:
 
     async def handle_message(self, chat_id: int, text: str) -> None:
         cmd, arg = parse_command(text)
+        # Review G-2: acik/ortuk ayrimi burada, HAM metinden cikarilir --
+        # `parse_command` bunu kendisi tasimaz (saf metin->niyet eslemesi
+        # olarak kalir; hangi yolun "ortuk" sayilacagi bir yayin-politikasi
+        # sorusudur, `Bot` seviyesinde kalmalidir). "/hisse"/"/h" ACIK
+        # yazilmissa `explicit=True`; duz metin (sembol eslesmis veya
+        # eslesmemis fark etmez) `explicit=False`.
+        explicit = text.strip().startswith("/")
 
         # Guvenlik: TUM komutlar yalniz izinli chat'lerden (admin grubu/kisi) islenir.
         # FAIL-CLOSED: bos/tanimsiz allowlist = kimse yetkili degil (_is_allowed).
@@ -711,18 +719,29 @@ class Bot:
         if mention and self._username and mention.lower() != self._username.lower():
             return
 
-        # Paylasimli komutlar (review F-8, patron karari): /start ve /help hem
-        # bu botun HEM VM140 sunucu botunun listesinde -- yukaridaki "benim
-        # mi?" kontrolu BUNU COZMEZ (ikisi de kendi komutu sayar, ikisi de
-        # cevap verir). GRUPTA (chat_id<0) bu kumeden biri CIPLAK (mention
-        # YOK) yazilirsa SESSIZ kalinir; @kullanici_adimizla hedeflenirse
-        # yukaridaki mention-guard'i GECER (mention doluysa VE eslesiyorsa bu
-        # blok atlanir) ve normal cevap verilir. DM'de (chat_id>0) belirsizlik
-        # yok, davranis DEGISMEZ. Yukaridaki mention-guard'dan FARKLI bir soru
-        # sorar (o "mention VARSA hedef mi?" diye bakar; bu "mention YOKSA ve
-        # komut paylasimliysa ve grupsa" diye bakar) -- birbirlerini ezmezler.
-        if mention is None and cmd in SHARED_COMMANDS and chat_id < 0:
-            return
+        # Paylasimli komutlar (review F-8, patron karari; G-3 sertlestirmesi):
+        # /start ve /help hem bu botun HEM VM140 sunucu botunun listesinde --
+        # yukaridaki "hedeflenmis mi?" guard'i BUNU COZMEZ: username bos ise
+        # (henuz kesfedilmemis/config'siz) fail-open'a duser ve mention DOLU
+        # olsa bile bu guard'i (satir 718) hic tetiklemeden gecer -- mention
+        # YOK durumunu yakalayan eski kontrol (`mention is None and ...`) da
+        # bu araligi KAPATMAZDI, ikisinin ARASINDAKI catlaktan kimliksiz +
+        # hedefli bir paylasimli komut sizabiliyordu (olcum: username="",
+        # grupta "/start@Bisteyes_server_bot" -> TAM KART gonderildi).
+        # Kural belirsizlige KAPATILDI: "kendi adimla hedeflendigimi
+        # KANITLAYAMIYORSAM cevap verme." Grupta paylasimli bir komuta YALNIZ
+        # mention DOLU ve kendi kullanici adimiz DOLU ve ikisi ESLESIYORSA
+        # cevap verilir; diger TUM hallerde (mention yok, username bos,
+        # mention baska bota) SESSIZ kalinir. Daraltma YALNIZ paylasimli komut
+        # + grup icindir -- paylasimli OLMAYAN komutlarda (orn. /feed@BirBot)
+        # yukaridaki mention-guard zaten fail-open'i KORUR, burasi dokunmaz.
+        # DM'de (chat_id>0) belirsizlik yok, davranis DEGISMEZ.
+        if cmd in SHARED_COMMANDS and chat_id < 0:
+            targeted = bool(
+                mention and self._username and mention.lower() == self._username.lower()
+            )
+            if not targeted:
+                return
 
         # "Benim mi?" (birlesme tasarimi §5.2/§8.3): slash-komut kendi listemde
         # yoksa SESSIZ kal. Bilinmeyen-komut yanitini artik YALNIZ katalog
@@ -759,26 +778,39 @@ class Bot:
                     chat_id, "Kullanim: <code>/hisse THYAO</code> ya da duz <code>THYAO</code>"
                 )
                 return
-            await self._send_quote_card(chat_id, symbol)
+            await self._send_quote_card(chat_id, symbol, explicit=explicit)
             return
 
-        # Bilinmeyen komut / duz metin -> kisa yonlendirme.
+        # Bilinmeyen komut / duz metin -> kisa yonlendirme (review G-1: yalniz
+        # DM'de. Grupta bu fallback yalniz _SYMBOL_RE'ye uyan kisa ASCII metni
+        # DEGIL, kalan TUM taninmayan metni de kapsiyordu -- olcum, Turkce
+        # harf iceren veya >=7 karakterli siradan cumlelerin neredeyse tamaminin
+        # buraya dustugunu gosterdi; kapatilan #75'in kucuk yarisiydi).
+        if chat_id < 0:
+            return
         await self._tg.send_message(
             chat_id,
             "Anlamadim. 🤔 Sembol yazin (orn. <code>THYAO</code>) ya da <code>/yardim</code>.",
         )
 
-    async def _send_quote_card(self, chat_id: int, symbol: str) -> None:
+    async def _send_quote_card(self, chat_id: int, symbol: str, *, explicit: bool) -> None:
         await self._tg.send_chat_action(chat_id, "typing")
         quote = await self._api.get_quote(symbol)
         if not quote or quote.get("price") is None:
-            # Review F-6: _SYMBOL_RE (2-6 harf/rakam) kisa Turkce kelimeleri
+            # Review F-6/G-2: _SYMBOL_RE (2-6 harf/rakam) kisa Turkce kelimeleri
             # (tamam/evet/olur/peki/ok/hayir/bugun...) sembol sorgusu sayip
             # "Sembol bulunamadi" kartini ortak kanalin en gurultulu yoluna
-            # cevirdi. GRUPTA (chat_id<0) bulunamayan sembolde SESSIZ kalinir;
-            # DM'de (chat_id>0) davranis DEGISMEZ (belirsizlik yok, kullanici
-            # bilerek sorguluyor).
-            if chat_id < 0:
+            # cevirdi -- ama susturma yanlis KATMANDAYDI: bu fonksiyon hem
+            # ORTUK yolun (duz metin -> parse_command) HEM ACIK "/hisse THYAO"
+            # yolunun ortak noktasi, ikisini de kapsiyordu. Operator kanalda
+            # ACIKCA /hisse THYAO yazip feed'i kontrol ederken api:8000 dusiikse
+            # (BistApiClient._get her hatada None + yalniz logger.debug, INFO
+            # seviyede GORUNMEZ) elde SESSIZLIKTEN baska sinyal kalmiyordu --
+            # 10 Agustos yanlis-teshisiyle AYNI sinif hata (heartbeat tam bunun
+            # icin eklenmisti). Daraltma: sessizlik YALNIZ ORTUK yolda (grupta,
+            # explicit=False); ACIK "/hisse" komutu grupta da CEVAP alir.
+            # DM'de (chat_id>0) davranis hicbir zaman degismedi.
+            if chat_id < 0 and not explicit:
                 return
             await self._tg.send_message(
                 chat_id, format_quote_card({"symbol": symbol, "price": None})
@@ -804,7 +836,8 @@ class Bot:
             try:
                 await self.handle_message(chat_id, text)
             except Exception as exc:
-                _log_exception(f"Mesaj isleme hatasi (chat={chat_id})", exc)
+                # Review G-4: chat_id ham basilmiyor (mask_chat_id, F-4 tek-kaynak).
+                _log_exception(f"Mesaj isleme hatasi (chat={mask_chat_id(chat_id)})", exc)
 
     async def market_tick(self, now: Any = None) -> str | None:
         """Piyasa durumunu kontrol eder; gecis varsa TUM chat'lere sessiz yayin."""

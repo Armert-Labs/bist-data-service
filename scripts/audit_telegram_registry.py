@@ -25,10 +25,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Modul seviyesinde (review F-4): `mask_chat_id` artik TEK KAYNAK olarak
 # app/telegram_bot.py'de tanimli (runtime WARN log'uyla AYNI algoritma) --
-# burada yeniden TANIMLANMAZ, yalniz import edilir. `ChatRegistry`/`settings`
-# ise bilerek `_main()` icinde GEC import edilir (bu script'in tek amaci CLI
-# calistirmak; modul-seviyesinde app.config'i tetiklemek testte gereksiz
-# yan etki yaratir).
+# burada yeniden TANIMLANMAZ, yalniz import edilir. Bu import zaten
+# `app/telegram_bot.py:30` uzerinden `app.config`'i modul seviyesinde
+# tetikler (review G-5: asagidaki eski gerekce -- "app.config'i tetiklememek
+# icin GEC import" -- artik GECERSIZ, `mask_chat_id` import'u onu zaten
+# tetikliyor). `ChatRegistry`/`settings` yine de `_main()` icinde GEC import
+# edilir, ama TEK nedeni: bu iki isim CLI calistirmadan (`_main()`) baska
+# hicbir yerde kullanilmiyor, kullanim noktasina yakin tutuluyorlar.
 from app.telegram_bot import mask_chat_id
 
 
