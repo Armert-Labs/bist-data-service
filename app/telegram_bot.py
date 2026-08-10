@@ -624,8 +624,14 @@ class Bot:
         self._username = username
         self._offset: int | None = None
         self._prev_open: bool | None = None
-        # 0.0 -> ilk basarili poll_once hemen heartbeat basar (acilis kanit).
-        self._last_heartbeat: float = 0.0
+        # None -> ilk basarili poll_once hemen heartbeat basar (acilis kaniti).
+        # DIKKAT: 0.0 sentinel KULLANILMAZ -- time.monotonic()'in referans
+        # noktasi platforma gore degisir (Linux'ta genelde sistem/container
+        # uptime'i); taze bir CI runner/container'da uptime 300sn'nin ALTINDA
+        # olabilir, bu da "now - 0.0 < 300" ile ilk heartbeat'i SESSIZCE
+        # yutardi (canli tespit edildi: CI'da 3.12/3.13 testleri bu yuzden
+        # kirmiziya dondu, uzun-calisan gelistirme makinesinde hep yesildi).
+        self._last_heartbeat: float | None = None
 
     def _is_allowed(self, chat_id: int | str) -> bool:
         """FAIL-CLOSED (MEDIUM-2 guvenlik fix): allowlist BOS ise KIMSE yetkili
@@ -759,10 +765,14 @@ class Bot:
         """R2: sessizligin "saglikli-bosta" ile "olu"yu ayirt edilemez kilmasina
         karsi -- basarili her getUpdates turunda DEGIL, en fazla
         `_HEARTBEAT_INTERVAL_SECONDS`'ta bir INFO heartbeat basar. Ilk basarili
-        turda (`_last_heartbeat` baslangici 0.0) hemen basar -- acilis kaniti
-        5 dakika beklemez."""
+        turda (`_last_heartbeat is None`) hemen basar -- acilis kaniti 5 dakika
+        beklemez. `None` kontrolu BILEREK degere degil VARLIGA bakar (bkz.
+        __init__ yorumu -- time.monotonic()'in mutlak degerine guvenilmez)."""
         now = time.monotonic()
-        if now - self._last_heartbeat < _HEARTBEAT_INTERVAL_SECONDS:
+        if (
+            self._last_heartbeat is not None
+            and now - self._last_heartbeat < _HEARTBEAT_INTERVAL_SECONDS
+        ):
             return
         self._last_heartbeat = now
         logger.info("Telegram bot canli (getUpdates basarili).")

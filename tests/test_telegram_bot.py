@@ -498,6 +498,24 @@ def test_maybe_heartbeat_rate_limited(monkeypatch, caplog):
     assert len(heartbeats) == 2
 
 
+def test_maybe_heartbeat_fires_first_call_on_low_uptime_host(monkeypatch, caplog):
+    # REGRESYON: `time.monotonic()`'in referans noktasi platforma gore degisir
+    # (Linux'ta genelde sistem/container uptime'i) -- taze bir CI runner'da bu
+    # 300sn'nin ALTINDA olabilir. Eskiden `_last_heartbeat` 0.0 ile baslardi;
+    # "now - 0.0 < 300" o zaman TRUE olup ilk heartbeat'i sessizce yutuyordu
+    # (uzun-calisan gelistirme makinesinde hep gizli kalan bir bug -- CI'da
+    # gercek testlerde patladi). `None` sentinel ile deger degil VARLIK
+    # kontrol edilir; mutlak clock degeri ne olursa olsun ilk cagri basar.
+    monkeypatch.setattr(tb.time, "monotonic", lambda: 42.0)  # dusuk uptime
+    tg, api, reg = _FakeTelegram(), _FakeApi(), tb.ChatRegistry()
+    bot = tb.Bot(tg, api, reg)
+
+    with caplog.at_level("INFO", logger="bist-telegram-bot"):
+        bot._maybe_heartbeat()
+
+    assert any("canli" in r.message.lower() for r in caplog.records)
+
+
 async def test_poll_loop_heartbeat_after_successful_poll(monkeypatch, caplog):
     # Bu servis basari yolunda hic loglamiyordu -- "saglikli/bosta" ile "olu"
     # log'dan ayirt edilemiyordu (10 Agustos yanlis-teshis dersi).
