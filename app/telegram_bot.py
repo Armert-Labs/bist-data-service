@@ -20,6 +20,8 @@ import asyncio
 import contextlib
 import logging
 import re
+import time
+import traceback
 from datetime import datetime
 from typing import Any
 
@@ -578,6 +580,40 @@ class BistApiClient:
 
 
 # --------------------------------------------------------------------------- #
+# Guvenlik: token'in log'a hicbir yoldan sizmamasi (VM140 28 Tem sizintisiyla
+# ayni sinif -- httpx.HTTPStatusError.raise_for_status() istek URL'ini mesaja
+# gomer, Telegram Bot API'de URL token ICERIR: ".../bot<TOKEN>/getUpdates").
+# --------------------------------------------------------------------------- #
+def _mask_token(text: str) -> str:
+    """Metinden Telegram bot token'ini maskeler. Token bossa (henuz ayarlanmamis
+    /testte) hicbir sey degismez. KAYNAGINDA KES: TUM exception-loglama yollari
+    (getUpdates HTTPStatusError'i, baglanti hatalari, ileride eklenecek her
+    yeni log satiri) bundan gecirilir -- tek bir except dalini yamamak, YENI
+    bir httpx hata yolunun token'i yeniden sizdirmasini engellemez."""
+    token = settings.telegram_bot_token
+    if not token:
+        return text
+    return text.replace(token, "***")
+
+
+def _log_exception(message: str, exc: BaseException) -> None:
+    """`logger.exception()` yerine: traceback'i (istisna mesaji DAHIL, orn.
+    HTTPStatusError'in URL'i) once `_mask_token` ile temizleyip TEK PARCA
+    metin olarak basar. Standart `logger.exception()` traceback'i oldugu gibi
+    yazdigi icin token sizintisina karsi HICBIR garanti vermez."""
+    tb_text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    logger.error("%s\n%s", message, _mask_token(tb_text))
+
+
+# Basarili her getUpdates turunda degil, en fazla bu araliktan bir kez INFO
+# heartbeat basilir (R2: bu servis basari yolunda hic loglamiyordu --
+# "saglikli/bosta" ile "olu" log'dan ayirt edilemiyordu, bkz. 10 Agustos
+# teshis yanlisi). ~288 satir/gun (~35 KB/gun) -- json-file log tavaninin
+# cok altinda.
+_HEARTBEAT_INTERVAL_SECONDS = 300.0
+
+
+# --------------------------------------------------------------------------- #
 # Bot: komut yonlendirme + piyasa gecis yayini
 # --------------------------------------------------------------------------- #
 class Bot:
@@ -588,6 +624,8 @@ class Bot:
         self._username = username
         self._offset: int | None = None
         self._prev_open: bool | None = None
+        # 0.0 -> ilk basarili poll_once hemen heartbeat basar (acilis kanit).
+        self._last_heartbeat: float = 0.0
 
     def _is_allowed(self, chat_id: int | str) -> bool:
         """FAIL-CLOSED (MEDIUM-2 guvenlik fix): allowlist BOS ise KIMSE yetkili
@@ -690,8 +728,8 @@ class Bot:
                 continue
             try:
                 await self.handle_message(chat_id, text)
-            except Exception:
-                logger.exception("Mesaj isleme hatasi (chat=%s)", chat_id)
+            except Exception as exc:
+                _log_exception(f"Mesaj isleme hatasi (chat={chat_id})", exc)
 
     async def market_tick(self, now: Any = None) -> str | None:
         """Piyasa durumunu kontrol eder; gecis varsa TUM chat'lere sessiz yayin."""
@@ -717,6 +755,18 @@ class Bot:
         self._prev_open = is_market_open()
         await asyncio.gather(self._poll_loop(), self._market_loop())
 
+    def _maybe_heartbeat(self) -> None:
+        """R2: sessizligin "saglikli-bosta" ile "olu"yu ayirt edilemez kilmasina
+        karsi -- basarili her getUpdates turunda DEGIL, en fazla
+        `_HEARTBEAT_INTERVAL_SECONDS`'ta bir INFO heartbeat basar. Ilk basarili
+        turda (`_last_heartbeat` baslangici 0.0) hemen basar -- acilis kaniti
+        5 dakika beklemez."""
+        now = time.monotonic()
+        if now - self._last_heartbeat < _HEARTBEAT_INTERVAL_SECONDS:
+            return
+        self._last_heartbeat = now
+        logger.info("Telegram bot canli (getUpdates basarili).")
+
     async def _poll_loop(self) -> None:
         # Backoff: getUpdates hata verirse (ag/Telegram 5xx/429) busy-loop yerine
         # ustel geri cekilme; basaride sifirlanir. Beklenmedik hata sureci oldurmez.
@@ -725,10 +775,11 @@ class Bot:
             try:
                 await self.poll_once()
                 backoff = 1.0
+                self._maybe_heartbeat()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                logger.exception("Poll dongusu hatasi; %.0f sn sonra tekrar", backoff)
+            except Exception as exc:
+                _log_exception(f"Poll dongusu hatasi; {backoff:.0f} sn sonra tekrar", exc)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 60.0)
 
@@ -737,8 +788,8 @@ class Bot:
             await asyncio.sleep(settings.telegram_market_poll_seconds)
             try:
                 await self.market_tick()
-            except Exception:
-                logger.exception("Piyasa gecis kontrolu hatasi")
+            except Exception as exc:
+                _log_exception("Piyasa gecis kontrolu hatasi", exc)
 
 
 # --------------------------------------------------------------------------- #

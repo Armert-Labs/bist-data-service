@@ -475,6 +475,128 @@ async def test_poll_loop_backs_off_on_error(monkeypatch):
     assert sleeps == [1.0, 2.0, 4.0]  # ustel geri cekilme (busy-loop yok)
 
 
+# --------------------------------------------------------------------------- #
+# R2: heartbeat -- sessizligin teshis edilebilir olmasi
+# --------------------------------------------------------------------------- #
+
+
+def test_maybe_heartbeat_rate_limited(monkeypatch, caplog):
+    tg, api, reg = _FakeTelegram(), _FakeApi(), tb.ChatRegistry()
+    bot = tb.Bot(tg, api, reg)
+    clock = {"t": 1_000.0}
+    monkeypatch.setattr(tb.time, "monotonic", lambda: clock["t"])
+
+    with caplog.at_level("INFO", logger="bist-telegram-bot"):
+        bot._maybe_heartbeat()  # ilk cagri -> ilk basarili tur, hemen loglanir
+        bot._maybe_heartbeat()  # hemen ardindan -> ORANLANIR (basilmaz)
+        clock["t"] += 299.0
+        bot._maybe_heartbeat()  # esigin (300sn) altinda -> hala basilmaz
+        clock["t"] += 2.0
+        bot._maybe_heartbeat()  # 301sn gecti -> tekrar basilir
+
+    heartbeats = [r for r in caplog.records if "canli" in r.message.lower()]
+    assert len(heartbeats) == 2
+
+
+async def test_poll_loop_heartbeat_after_successful_poll(monkeypatch, caplog):
+    # Bu servis basari yolunda hic loglamiyordu -- "saglikli/bosta" ile "olu"
+    # log'dan ayirt edilemiyordu (10 Agustos yanlis-teshis dersi).
+    tg, api, reg = _FakeTelegram(), _FakeApi(), tb.ChatRegistry()
+    bot = tb.Bot(tg, api, reg)
+
+    calls = {"n": 0}
+
+    async def fake_poll_once():
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise asyncio.CancelledError
+
+    async def fake_sleep(_):
+        return None
+
+    monkeypatch.setattr(bot, "poll_once", fake_poll_once)
+    monkeypatch.setattr(tb.asyncio, "sleep", fake_sleep)
+
+    with (
+        caplog.at_level("INFO", logger="bist-telegram-bot"),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await bot._poll_loop()
+
+    assert any("canli" in r.message.lower() for r in caplog.records)
+
+
+async def test_poll_loop_no_heartbeat_on_error(monkeypatch, caplog):
+    # Basarisiz turda heartbeat basilmamali -- aksi halde "canli" sinyali
+    # hatali turlarda da gorunur, ayirt edicilik kaybolur.
+    tg, api, reg = _FakeTelegram(), _FakeApi(), tb.ChatRegistry()
+    bot = tb.Bot(tg, api, reg)
+
+    async def boom():
+        raise RuntimeError("ag hatasi")
+
+    async def fake_sleep(_):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(bot, "poll_once", boom)
+    monkeypatch.setattr(tb.asyncio, "sleep", fake_sleep)
+
+    with (
+        caplog.at_level("INFO", logger="bist-telegram-bot"),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await bot._poll_loop()
+
+    assert not any("canli" in r.message.lower() for r in caplog.records)
+
+
+# --------------------------------------------------------------------------- #
+# Guvenlik: token log'a sizmasin (VM130 bulgusu, tg-botdiag3 -- 28 Tem VM140
+# sizintisiyla ayni sinif)
+# --------------------------------------------------------------------------- #
+
+
+def test_mask_token_replaces_when_present(override_settings):
+    override_settings(telegram_bot_token="SECRETTOKEN123")
+    text = "https://api.telegram.org/botSECRETTOKEN123/getUpdates"
+    assert tb._mask_token(text) == "https://api.telegram.org/bot***/getUpdates"
+
+
+def test_mask_token_noop_when_token_empty(override_settings):
+    override_settings(telegram_bot_token="")
+    assert tb._mask_token("degismeyecek metin") == "degismeyecek metin"
+
+
+@respx.mock
+async def test_poll_loop_masks_token_in_log_on_http_error(monkeypatch, caplog, override_settings):
+    # MUHUR: gercek TelegramClient.get_updates() -> raise_for_status() ile
+    # uretilen httpx.HTTPStatusError'in mesaji token'i URL icinde tasir; bu
+    # test _poll_loop'un onu maskeleyerek logladigini dogrular. Maskeleme
+    # gecici kaldirilinca (_mask_token -> no-op) bu test KIRMIZIYA doner.
+    override_settings(telegram_bot_token="SECRETTOKEN123")
+    respx.post("https://api.telegram.org/botSECRETTOKEN123/getUpdates").mock(
+        return_value=httpx.Response(502)
+    )
+    tg = tb.TelegramClient("SECRETTOKEN123")
+    bot = tb.Bot(tg, _FakeApi(), tb.ChatRegistry())
+
+    async def fake_sleep(_):
+        # Ilk hata sonrasi backoff uykusunda dongudan cik (sonsuz retry yok).
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(tb.asyncio, "sleep", fake_sleep)
+
+    with (
+        caplog.at_level("ERROR", logger="bist-telegram-bot"),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await bot._poll_loop()
+    await tg.aclose()
+
+    assert "SECRETTOKEN123" not in caplog.text
+    assert "***" in caplog.text
+
+
 @respx.mock
 async def test_telegram_client_get_updates():
     respx.post("https://api.telegram.org/botTESTTOKEN/getUpdates").mock(
