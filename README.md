@@ -991,7 +991,7 @@ Ayrıntılar için [CONTRIBUTING.md](CONTRIBUTING.md).
 | `UPDATE_INTERVAL` | `60` | Güncelleme aralığı (sn) |
 | `STALENESS_SECONDS` | `300` | Bayatlık eşiği (`/ready`) |
 | `RATE_LIMIT` | `120/minute` | IP başına limit |
-| `MAX_SYMBOLS_PER_REQUEST` | `100` | `/quotes` ve `/validate` için tek istekteki sembol sayısı üst sınırı |
+| `MAX_SYMBOLS_PER_REQUEST` | `2000` | `/quotes`, `/validate` ve `/stream` (`symbols=` filtreli) için tek istekteki sembol sayısı üst sınırı — `symbols=` verilmeden tüm-liste `/stream` bu tavana tabi değildir |
 | `CORS_ORIGINS` | *(boş)* | Güvenli varsayılan: same-origin only. Panel/dashboard nginx reverse-proxy ile aynı-origin gittiği için etkilenmez; cross-origin bir tarayıcı istemciniz varsa açıkça set edin |
 
 Tam liste: [`.env.example`](.env.example)

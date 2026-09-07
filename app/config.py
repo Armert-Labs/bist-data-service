@@ -461,11 +461,17 @@ class Settings:
     cors_origins: list[str] = field(default_factory=lambda: _get_list("CORS_ORIGINS", []))
     rate_limit: str = field(default_factory=lambda: _get_str("RATE_LIMIT", "120/minute"))
     rate_limit_enabled: bool = field(default_factory=lambda: _get_bool("RATE_LIMIT_ENABLED", True))
-    # /quotes ve /validate icin sembol listesi ust siniri: tek istekte asiri
-    # sayida sembol (her biri cache'te yoksa upstream provider'lara tek tek
-    # dusebilir) kaynaklari zorlayan bir DoS yuzeyi olusturmasin.
+    # /quotes, /validate VE /stream (symbols= filtreli) icin sembol listesi ust
+    # siniri: tek istekte asiri sayida sembol (her biri cache'te yoksa upstream
+    # provider'lara tek tek dusebilir) kaynaklari zorlayan bir DoS yuzeyi
+    # olusturmasin. Sifir/negatif deger tavani KAPATIR (bkz. main._check_symbol_limit).
+    # Varsayilan 2000: fetch_universe()'in TradingView scanner sorgusundaki
+    # kendi sabit ust siniriyla (range=[0,2000]) esler -- bu servisin zaten
+    # guvendigi BIST evren tavani, keyfi bir sayi degil. Canli evren (633,
+    # Eylul 2026) buna gore ~3x pay birakir; /stream tum-liste modu
+    # (symbols= verilmezse) bu tavana HIC tabi degildir.
     max_symbols_per_request: int = field(
-        default_factory=lambda: _get_int("MAX_SYMBOLS_PER_REQUEST", 100)
+        default_factory=lambda: _get_int("MAX_SYMBOLS_PER_REQUEST", 2000)
     )
 
     # --- SSE ---

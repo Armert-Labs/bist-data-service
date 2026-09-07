@@ -94,7 +94,7 @@ def test_cors_origins_env_override(monkeypatch):
 def test_max_symbols_per_request_default():
     from app.config import Settings
 
-    assert Settings().max_symbols_per_request == 100
+    assert Settings().max_symbols_per_request == 2000
 
 
 def test_max_symbols_per_request_env_override(monkeypatch):

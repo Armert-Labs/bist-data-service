@@ -237,6 +237,21 @@ async def test_stream_snapshot_full_list_unchanged():
     await gen.aclose()
 
 
+def test_stream_symbol_limit_boundary_passes(override_settings, monkeypatch):
+    """(tam sinir) valid+invalid toplami MAX_SYMBOLS_PER_REQUEST'e ESIT ise
+    kabul edilmeli -- yalniz tavani ASAN istek reddedilir (>=, degil >)."""
+
+    async def fake_stream_generator(request, symbol_filter, invalid_symbols=()):
+        return
+        yield  # asla calismaz -- bu fonksiyonu async generator yapmak icin sart
+
+    monkeypatch.setattr("app.main._stream_generator", fake_stream_generator)
+    override_settings(max_symbols_per_request=3)
+    with TestClient(app) as c:
+        r = c.get("/stream?symbols=THYAO,GARAN,ASELS")
+        assert r.status_code == 200
+
+
 def test_stream_over_symbol_limit_rejected(override_settings):
     """on-demand DoS tavani: gecerli+gecersiz toplami MAX_SYMBOLS_PER_REQUEST asarsa 400."""
     override_settings(max_symbols_per_request=2)
