@@ -44,6 +44,7 @@ def _disable_background(monkeypatch):
         store._last_update = None
         store._negative = {}
         store._history_cache = {}
+        store._watchlist = None
 
 
 @pytest.fixture(autouse=True)

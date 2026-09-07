@@ -122,6 +122,12 @@ class Store(ABC):
     @abstractmethod
     async def get_intraday(self, symbol: str) -> list[dict]: ...
 
+    @abstractmethod
+    async def set_watchlist(self, symbols: list[str]) -> None: ...
+
+    @abstractmethod
+    async def get_watchlist(self) -> list[str] | None: ...
+
     async def oldest_update_age(self) -> float | None:
         """En eski sembol guncelleme yasi (sn). Staleness icin kullanilir.
 
@@ -236,6 +242,7 @@ class MemoryStore(Store):
         self._subscribers: set[_MemorySubscriber] = set()
         self._negative: dict[str, float] = {}
         self._history_cache: dict[tuple[str, str, str], tuple[float, HistoryResponse]] = {}
+        self._watchlist: list[str] | None = None
 
     async def connect(self) -> None:
         logger.info("MemoryStore kullaniliyor (tek-process, Redis yok).")
@@ -368,6 +375,12 @@ class MemoryStore(Store):
         dq = self._history.get(symbol)
         return list(dq) if dq else []
 
+    async def set_watchlist(self, symbols: list[str]) -> None:
+        self._watchlist = list(symbols)
+
+    async def get_watchlist(self) -> list[str] | None:
+        return list(self._watchlist) if self._watchlist is not None else None
+
 
 # --------------------------------------------------------------------------- #
 # Redis (paylasimli, cok worker)
@@ -379,6 +392,7 @@ class RedisStore(Store):
         self._redis: Any = None
         self._quotes_key = f"{prefix}:quotes"
         self._last_update_key = f"{prefix}:meta:last_update"
+        self._watchlist_key = f"{prefix}:watchlist"
         self._channel = f"{prefix}:updates"
 
     def _hist_key(self, symbol: str) -> str:
@@ -547,6 +561,21 @@ class RedisStore(Store):
         points = [json.loads(x) for x in raw]
         points.reverse()
         return points
+
+    async def set_watchlist(self, symbols: list[str]) -> None:
+        await self._redis.set(self._watchlist_key, json.dumps(symbols))
+
+    async def get_watchlist(self) -> list[str] | None:
+        raw = await self._redis.get(self._watchlist_key)
+        if not raw:
+            return None
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(data, list) or not all(isinstance(s, str) for s in data):
+            return None
+        return data
 
 
 # --------------------------------------------------------------------------- #

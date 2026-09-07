@@ -336,6 +336,33 @@ async def test_universe_refresh_expands_symbols(monkeypatch, override_settings):
     assert "EXTRA1" in got
     assert {"NEWCO", "GARAN"}.issubset(got)
     assert up.symbols == sorted(up.symbols)
+    # Basarili refresh sonrasi liste store'a da yazilir (API sureci buradan
+    # okur -- ayri Redis-modu processlerde bu, tek paylasim yoludur).
+    assert await store.get_watchlist() == up.symbols
+
+
+async def test_universe_refresh_store_write_failure_does_not_break_cycle(
+    monkeypatch, override_settings
+):
+    """store.set_watchlist() patlarsa (Redis erisim hatasi) turun kendisi
+    (self._symbols atamasi) ETKILENMEMELI -- yalniz API paylasimi gecikir."""
+    override_settings(symbol_universe_refresh_enabled=True, symbol_universe_min_count=1)
+    store = MemoryStore()
+    await store.connect()
+
+    async def failing_set_watchlist(symbols):
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(store, "set_watchlist", failing_set_watchlist)
+    up = BackgroundUpdater(symbols_list=["THYAO"], store=store)
+
+    async def fake_universe():
+        return ["THYAO", "GARAN", "AKBNK"]
+
+    monkeypatch.setattr(sym_mod, "fetch_universe", fake_universe)
+    await up._maybe_refresh_universe()  # ValueError/ConnectionError disari SIZMAMALI
+
+    assert "GARAN" in up.symbols  # yerel swap yine de gerceklesti
 
 
 async def test_universe_refresh_guard_preserves_existing(monkeypatch, override_settings):

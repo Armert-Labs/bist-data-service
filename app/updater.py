@@ -144,6 +144,14 @@ class BackgroundUpdater:
         retry araligiyla tekrar denenir (basarisizlikta endpoint dovulmez).
         Kayipsizlik: yeni evren; statik taban + EXTRA + mevcut listenin BIRLESIMIdir
         (kismi bir yanit daha once kesfedilmis semboleri dusuremez).
+        Redis paylasimi: yenilenen liste `store.set_watchlist()` ile de yazilir --
+        API sureci (Redis modunda ayri process, kendi `updater` nesnesi hicbir
+        zaman bu dongude calismaz) `/symbols` ucunda buradan okur (bkz. main.py
+        list_symbols). Yazim best-effort'tur: basarisiz olursa (Redis erisim
+        hatasi) bu dongunun kendi ici (self._symbols, sonraki _update_once)
+        ETKILENMEZ -- yalnizca API tarafindaki paylasim bir sonraki basarili
+        refresh'e kadar gecikir (API kendi fallback birlesimiyle zaten
+        statik listenin altina dusmez, bkz. main.py).
         """
         if not settings.symbol_universe_refresh_enabled:
             return
@@ -162,6 +170,10 @@ class BackgroundUpdater:
             self._symbols = merged  # atomik swap (tek atama)
             self._next_universe_check = now + settings.symbol_universe_refresh_hours * 3600.0
             metrics.WATCHLIST_SIZE.set(len(merged))
+            try:
+                await self._store.set_watchlist(merged)
+            except Exception as exc:  # best-effort: Redis yazim hatasi turu bozmasin
+                logger.warning("Watchlist store'a yazilamadi (API paylasimi gecikecek): %s", exc)
             logger.info("Sembol evreni yenilendi: %d sembol (evren %d)", len(merged), len(fetched))
         else:
             # Guard: evren guvenilmez -> mevcut liste korunur; kisa retry ile tekrar dene

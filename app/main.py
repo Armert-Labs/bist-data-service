@@ -480,7 +480,25 @@ async def ready() -> dict:
     dependencies=[Depends(require_api_key)],
 )
 async def list_symbols() -> dict:
-    return {"count": len(updater.symbols), "symbols": updater.symbols}
+    """Canli takip evrenini doner (CORE'un abonelik evreninin TEK kaynagi).
+
+    Redis modunda bu uc nokta AYRI bir surecte (api) calisir; kendi `updater`
+    nesnesi hicbir zaman `_maybe_refresh_universe()` kosmaz (bu, ayri bir
+    process olan `updater_main`in isidir) -- bu yuzden `updater.symbols` tek
+    basina burada donerse statik listede DONAR KALIR (kok neden, canli
+    olcum: 525'te kilitli, koşan updater 650'ye ulasmisti). FAIL-SAFE: donen
+    liste HER ZAMAN `default_watchlist() | updater.symbols | store'daki canli
+    watchlist` BIRLESIMIdir -- store okumasi basarisiz/bos olsa bile (Redis
+    erisim hatasi, henuz hic refresh olmamis taze deploy) sonuc EN AZ statik
+    listeye esittir, asla ondan KUCUK veya BOS donmez (updater._maybe_refresh_
+    universe ile ayni kayipsizlik ilkesi)."""
+    live: list[str] = []
+    try:
+        live = await store.get_watchlist() or []
+    except Exception:
+        logger.exception("/symbols: watchlist store okuma hatasi; statik listeye dusuluyor")
+    merged = sorted(set(sym.default_watchlist()) | set(updater.symbols) | set(live))
+    return {"count": len(merged), "symbols": merged}
 
 
 @app.get(

@@ -1,5 +1,7 @@
 """RedisStore testleri (fakeredis ile, gercek Redis gerektirmez)."""
 
+import json
+
 import fakeredis.aioredis
 from app.models import Quote
 from app.store import RedisStore, _mask_redis_url
@@ -55,6 +57,27 @@ async def test_intraday_persistence():
 async def test_ping():
     store = _store()
     assert await store.ping() is True
+
+
+async def test_watchlist_roundtrip():
+    store = _store()
+    # Hic yazilmamis anahtar: None (updater henuz hic refresh yapmamis, orn.
+    # taze deploy) -- caller bunu bos LISTE'den ayirt edebilmeli (main.py
+    # list_symbols fail-safe fallback'i bu ayrima dayanir).
+    assert await store.get_watchlist() is None
+    await store.set_watchlist(["THYAO", "GARAN", "AKBNK"])
+    assert await store.get_watchlist() == ["THYAO", "GARAN", "AKBNK"]
+
+
+async def test_watchlist_malformed_value_returns_none():
+    """Redis'te bozuk/beklenmeyen bicimde bir deger varsa (elle mudahale,
+    baska bir surumden kalinti) get_watchlist patlamak yerine None doner --
+    caller (main.py) bunu store-hatasi gibi ele alip statik listeye duser."""
+    store = _store()
+    await store._redis.set(store._watchlist_key, "not-json")
+    assert await store.get_watchlist() is None
+    await store._redis.set(store._watchlist_key, json.dumps([1, 2, 3]))
+    assert await store.get_watchlist() is None
 
 
 async def test_pubsub_roundtrip():

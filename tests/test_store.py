@@ -284,6 +284,15 @@ async def test_publish_queue_full_counts_drops():
     await gen.aclose()
 
 
+async def test_memory_watchlist_roundtrip():
+    store = MemoryStore()
+    await store.connect()
+    # Hic yazilmamis: None (bos liste degil -- caller bunu ayirt edebilmeli).
+    assert await store.get_watchlist() is None
+    await store.set_watchlist(["THYAO", "GARAN"])
+    assert await store.get_watchlist() == ["THYAO", "GARAN"]
+
+
 def test_redis_subscribe_channels_distinguishes_none_from_empty():
     from app.store import RedisStore
 

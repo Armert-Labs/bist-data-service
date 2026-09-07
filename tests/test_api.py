@@ -309,6 +309,53 @@ def test_symbols_list():
         assert "THYAO" in body["symbols"]
 
 
+def test_symbols_returns_live_watchlist_when_store_has_it():
+    """Kok neden fix: /symbols artik store'daki CANLI listeyi doner, updater
+    nesnesinin (Redis modunda ayri process, hicbir zaman refresh kosmayan)
+    donuk kopyasinda kilitli KALMAZ."""
+    import asyncio
+
+    from app.store import get_store
+
+    store = get_store()
+    asyncio.run(store.set_watchlist(["THYAO", "GARAN", "TAZEHISSE"]))
+    with TestClient(app) as c:
+        body = c.get("/symbols").json()
+        assert "TAZEHISSE" in body["symbols"]
+
+
+def test_symbols_falls_back_to_static_when_store_read_fails(monkeypatch):
+    """Redis okumasi hata firlatirsa /symbols BOS DONMEZ -- statik listeye duser."""
+    from app import main as main_mod
+
+    async def broken_get_watchlist():
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(main_mod.store, "get_watchlist", broken_get_watchlist)
+    with TestClient(app) as c:
+        r = c.get("/symbols")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["count"] > 0
+        assert "THYAO" in body["symbols"]
+
+
+def test_symbols_never_smaller_than_static_list(monkeypatch):
+    """store'daki liste statik listeden KUCUK/eksik olsa bile (kismi yazim,
+    eski nesil kalinti) donen sonuc BIRLESIMdir -- asla statigin altina dusmez."""
+    from app import symbols as sym_mod
+    from app.main import store
+
+    async def tiny_watchlist():
+        return ["THYAO"]  # statik listenin cok altinda, kasitli
+
+    monkeypatch.setattr(store, "get_watchlist", tiny_watchlist)
+    with TestClient(app) as c:
+        body = c.get("/symbols").json()
+        assert body["count"] >= len(sym_mod.default_watchlist())
+        assert set(sym_mod.default_watchlist()).issubset(set(body["symbols"]))
+
+
 def test_intraday_empty_ok():
     with TestClient(app) as c:
         body = c.get("/intraday/THYAO").json()
